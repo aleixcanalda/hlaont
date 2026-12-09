@@ -1036,6 +1036,106 @@ def test_run_sample_phased_thin_haplotype_skipped_not_called(tmp_path):
     assert any(f.gene == "GENE1#hp2" and "too little evidence" in f.reason for f in result.failures)
 
 
+def _run_one_sided_diploid_gene(tmp_path, n_gene_reads, cn_model="diploid_typical"):
+    """GENE1 (`cn_model`), homozygous, every read tagged HP2. With control
+    depth 20, depth CN = 2 * n_gene_reads / 20."""
+    rng = random.Random(77)
+    allele_a = _random_seq(700, rng)
+    allele_b = _mutate(allele_a, 5, random.Random(78))
+    calib_a = _random_seq(700, random.Random(79))
+    calib_b = _mutate(calib_a, 5, random.Random(80))
+
+    pool_fasta, pool_meta, models_path, cds_catalogue = _write_pool(tmp_path, {
+        "GENE1*01:01:01:01": ("GENE1", allele_a),
+        "GENE1*01:02:01:01": ("GENE1", allele_b),
+        "CALIB1*01:01:01:01": ("CALIB1", calib_a),
+        "CALIB1*01:02:01:01": ("CALIB1", calib_b),
+    })
+    anchors_path, anchors_meta_path = _write_anchors(tmp_path, {
+        "GENE1-anchor": ("GENE1", allele_a),
+        "CALIB1-anchor": ("CALIB1", calib_a),
+    })
+    genes_yaml_path = tmp_path / "genes.yaml"
+    genes_yaml_path.write_text(yaml.safe_dump({
+        "manifest_version": 1,
+        "genes": [
+            {"gene": "GENE1", "class": "I", "tier": 1, "calibrator": False,
+             "typing_module": "template_polish", "cn_model": cn_model},
+            {"gene": "CALIB1", "class": "I", "tier": 1, "calibrator": "primary",
+             "typing_module": "template_polish"},
+        ],
+    }))
+
+    reads = (
+        [(f"a{i}", allele_a) for i in range(n_gene_reads)]
+        + [(f"ca{i}", calib_a) for i in range(10)]
+        + [(f"cb{i}", calib_b) for i in range(10)]
+    )
+    fastq_path = _write_fastq(tmp_path, reads)
+    phase_tags = {f"a{i}": (2, 100) for i in range(n_gene_reads)}
+    mini_bam_path = _write_mini_bam_with_phase_tags(tmp_path, phase_tags)
+
+    return run_sample_phased(
+        "sample1", fastq_path, mini_bam_path,
+        pool_fasta=pool_fasta, pool_meta=pool_meta, models_path=models_path,
+        cds_catalogue_path=cds_catalogue, genes_yaml=genes_yaml_path,
+        c4_pool_fasta=TINY_C4_FASTA, c4_pool_meta=TINY_C4_META, control_depth=_TEST_CONTROL_DEPTH, compute_c4_chr17_control=False,
+        anchors_path=anchors_path, anchors_meta_path=anchors_meta_path,
+        n_threads=2,
+    )
+
+
+def test_run_sample_phased_one_sided_diploid_gene_keeps_unphased_call(tmp_path):
+    """HG03911 HLA-A shape: homozygous, every tagged read on HP2, depth CN 2
+    -> tag dropout, keep the unphased cn=2 call, not a single cn=1 row."""
+    result = _run_one_sided_diploid_gene(tmp_path, n_gene_reads=20)
+
+    routing = result.phasing_routing["GENE1"]
+    assert routing.routing == "unphased_fallback"
+    assert "only HP2" in routing.reason
+    assert routing.n_reads_hp1 == 0
+    assert routing.n_reads_hp2 == 20
+    assert routing.haplotypes_called == ()
+
+    gene1_calls = [c for c in result.haplotype_calls if c.gene == "GENE1"]
+    # The unphased homozygous call: two rows of the same allele, cn=2.
+    assert len(gene1_calls) == 2
+    assert {c.haplotype_index for c in gene1_calls} == {0, 1}
+    assert all(c.cn == 2 for c in gene1_calls)
+    assert {c.called_allele for c in gene1_calls} == {"GENE1*01:01:01:01"}
+    assert not any(f.gene.startswith("GENE1") for f in result.failures)
+
+
+def test_run_sample_phased_one_sided_diploid_gene_with_one_copy_depth_keeps_tagged_call(tmp_path):
+    """Same shape but depth CN 1 (hemizygous, or a lost haplotype in a
+    tumour): trust the tagging, keep the single HP2 call with cn=1."""
+    result = _run_one_sided_diploid_gene(tmp_path, n_gene_reads=10)
+
+    assert result.gene_cn["GENE1"].cn_estimate == pytest.approx(1.0)
+    routing = result.phasing_routing["GENE1"]
+    assert routing.routing == "phased"
+    assert routing.haplotypes_called == (2,)
+    assert "supports one copy" in routing.reason
+
+    gene1_calls = [c for c in result.haplotype_calls if c.gene == "GENE1"]
+    assert len(gene1_calls) == 1
+    assert gene1_calls[0].haplotype_index == 2
+    assert gene1_calls[0].cn == 1
+    assert gene1_calls[0].called_allele == "GENE1*01:01:01:01"
+
+
+def test_run_sample_phased_one_sided_variable_gene_with_two_copy_depth_falls_back(tmp_path):
+    """The depth check applies to CN-variable genes too: one HP called but
+    depth CN 2 -> tag dropout, fall back to the unphased call."""
+    result = _run_one_sided_diploid_gene(tmp_path, n_gene_reads=20, cn_model="variable_0_2")
+
+    routing = result.phasing_routing["GENE1"]
+    assert routing.routing == "unphased_fallback"
+    assert "supports two copies" in routing.reason
+    gene1_calls = [c for c in result.haplotype_calls if c.gene == "GENE1"]
+    assert all(c.haplotype_index in (0, 1) for c in gene1_calls)
+
+
 # ---------------------------------------------------------------------------
 # _decide_phase_routing
 # ---------------------------------------------------------------------------

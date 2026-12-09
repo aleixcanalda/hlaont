@@ -833,6 +833,12 @@ def run_sample_phased(
     haplotype with < `min_reads_per_haplotype` reads is a failure, not a
     call.
 
+    After typing, a phased gene with no call on either HP falls back to the
+    unphased call. Any gene called on one HP keeps that cn=1 call only if
+    its depth CN (`cn_round`) is 1 (hemizygous, one-haplotype CN-variable
+    gene, tumour loss); at >= 2 it is tag dropout and falls back to the
+    unphased call.
+
     C4 (S10.6): the same routing runs on the C4A/C4B read pool; per phased
     haplotype, form classifiers and total CN rerun on that haplotype's reads.
     The CN calibrator panel uses only genes phased in C4's PS block
@@ -1018,16 +1024,67 @@ def run_sample_phased(
         phased_novelty_by_key[(gene, hp_val)] = novelty_call
         haplotypes_called_by_gene.setdefault(gene, []).append(hp_val)
 
-    # Finalise routing for genes that reached typing.
-    for gene in sorted({g for g, _hp, _hap in pending_phased_haplotypes}):
+    # Finalise routing. A phased gene with no call on either HP falls back
+    # to the unphased result. A gene called on one HP only is checked
+    # against its depth CN (`cn_round` of the unphased estimate): >= 2
+    # copies -> tag dropout (homozygous HLA-A with every tagged read on
+    # HP2), fall back; 1 copy -> real single haplotype (hemizygous, CN-
+    # variable gene on one haplotype, or loss in a tumour), keep the tagged
+    # cn=1 call. With no estimate, diploid_typical genes fall back and
+    # CN-variable genes keep the call.
+    reverted_genes: set[str] = set()
+    for gene in sorted(phased_genes):
         called = tuple(sorted(haplotypes_called_by_gene.get(gene, [])))
-        routing[gene] = replace(routing[gene], haplotypes_called=called)
-        if not called:
-            phased_failures.append(GeneFailure(
-                gene,
-                "routed to the phased path but neither haplotype produced "
-                "a real call (see per-haplotype failures above)",
-            ))
+        gene_routing = routing[gene]
+        if len(called) == 2:
+            routing[gene] = replace(gene_routing, haplotypes_called=called)
+            continue
+        depth_cn = unphased.gene_cn.get(gene)
+        cn_estimate = depth_cn.cn_estimate if depth_cn is not None else None
+        if len(called) == 1:
+            if cn_estimate is not None:
+                keep = cn_round(cn_estimate) <= 1
+                why = f"depth CN {cn_estimate:.2f} supports {'one copy' if keep else 'two copies'}"
+            else:
+                keep = manifest[gene].cn_model != "diploid_typical"
+                why = "no depth CN estimate"
+            if keep:
+                routing[gene] = replace(
+                    gene_routing, haplotypes_called=called,
+                    reason=f"{gene_routing.reason}; single haplotype HP{called[0]} kept: {why}",
+                )
+                continue
+        reverted_genes.add(gene)
+        if called:
+            reason = (
+                f"only HP{called[0]} produced a phased call "
+                f"(HP1 reads={gene_routing.n_reads_hp1}, HP2 reads={gene_routing.n_reads_hp2}) "
+                f"but {why}; kept the unphased call"
+            )
+        else:
+            reason = "no haplotype produced a phased call; kept the unphased call"
+        routing[gene] = replace(
+            gene_routing, routing="unphased_fallback", reason=reason, haplotypes_called=(),
+        )
+    if reverted_genes:
+        phased_genes -= reverted_genes
+        phased_haplotype_calls = [
+            c for c in phased_haplotype_calls if c.gene not in reverted_genes
+        ]
+        phased_consensus_records = [
+            hc for hc in phased_consensus_records if hc.gene not in reverted_genes
+        ]
+        phased_novelty_by_key = {
+            k: v for k, v in phased_novelty_by_key.items() if k[0] not in reverted_genes
+        }
+        phased_failures = [
+            f for f in phased_failures if f.gene.split("#", 1)[0] not in reverted_genes
+        ]
+        if progress:
+            progress(
+                f"Phased: {len(reverted_genes)} gene(s) reverted to the unphased "
+                f"call: {', '.join(sorted(reverted_genes))}"
+            )
 
     # C4 (not in manifest) as an extra routed pseudo-gene, same rules.
     c4_reads_by_id_map: dict[str, CandidateRead] = {}
