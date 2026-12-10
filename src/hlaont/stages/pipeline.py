@@ -206,6 +206,36 @@ def _raw_cn_int_for_gene(
     return min(int(cn_round(cn_estimate)), max_cn)
 
 
+# Single-haplotype phased call vs an ambiguous depth CN (finalise routing):
+# for CN-variable genes (cn_model != diploid_typical), keep the one-HP call
+# when depth CN < _HP_OVERRIDE_CN_HIGH and the other HP holds <=
+# _HP_OVERRIDE_MAX_OTHER_FRACTION of tagged reads with >=
+# _HP_OVERRIDE_MIN_TAGGED_FRACTION of reads tagged. HG00097 HLA-DRB2
+# (truth 1 copy): depth CN 1.35 rounded to 2, HP1=633 / HP2=0 / untagged 88,
+# so the correct HP1 call was dropped for an unphased CN-2 call. A global
+# rounding threshold of 1.5 instead would have dropped an allele from ~30
+# diploid_typical calls across the bench (e.g. HG00731 HLA-A 1.32).
+# diploid_typical genes keep the tag-dropout fallback. Provisional.
+_HP_OVERRIDE_CN_HIGH = 2.0
+_HP_OVERRIDE_MAX_OTHER_FRACTION = 0.05
+_HP_OVERRIDE_MIN_TAGGED_FRACTION = 0.5
+
+
+def _hp_evidence_overrides_ambiguous_cn(
+    entry: GeneManifestEntry, cn_estimate: float, routing: "GenePhaseRouting", called_hp: int,
+) -> bool:
+    if entry.cn_model in (None, "diploid_typical"):
+        return False
+    if cn_estimate >= _HP_OVERRIDE_CN_HIGH:
+        return False
+    tagged = routing.n_reads_hp1 + routing.n_reads_hp2
+    total = tagged + routing.n_reads_untagged
+    if tagged == 0 or total == 0 or tagged / total < _HP_OVERRIDE_MIN_TAGGED_FRACTION:
+        return False
+    other = routing.n_reads_hp2 if called_hp == 1 else routing.n_reads_hp1
+    return other / tagged <= _HP_OVERRIDE_MAX_OTHER_FRACTION
+
+
 _DRB_MUTUALLY_EXCLUSIVE_GENES = ("HLA-DRB3", "HLA-DRB4", "HLA-DRB5")
 _DRB_AMBIGUOUS_CN_LOW = 1.2
 _DRB_AMBIGUOUS_CN_HIGH = 2.0
@@ -1081,6 +1111,15 @@ def run_sample_phased(
             if cn_estimate is not None:
                 keep = cn_round(cn_estimate) <= 1
                 why = f"depth CN {cn_estimate:.2f} supports {'one copy' if keep else 'two copies'}"
+                if not keep and _hp_evidence_overrides_ambiguous_cn(
+                    manifest[gene], cn_estimate, gene_routing, called[0],
+                ):
+                    keep = True
+                    why = (
+                        f"depth CN {cn_estimate:.2f} is ambiguous (< {_HP_OVERRIDE_CN_HIGH:g}) and "
+                        f"HP-tagged reads are one-sided (HP1={gene_routing.n_reads_hp1}, "
+                        f"HP2={gene_routing.n_reads_hp2}) for a CN-variable gene"
+                    )
             else:
                 keep = manifest[gene].cn_model != "diploid_typical"
                 why = "no depth CN estimate"

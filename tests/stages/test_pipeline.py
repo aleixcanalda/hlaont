@@ -1627,3 +1627,30 @@ def test_run_sample_phased_c4_falls_back_when_no_reads_recruited(tmp_path):
     assert c4_routing.reason == "no reads recruited to C4A/C4B"
     assert result.c4_phased_ab_calls is None
     assert result.c4_phased_form_calls is None
+
+
+def _routing(hp1, hp2, untagged):
+    return pipeline.GenePhaseRouting(
+        **{f.name: None for f in dataclasses.fields(pipeline.GenePhaseRouting)
+           if f.name not in ("n_reads_hp1", "n_reads_hp2", "n_reads_untagged")},
+        n_reads_hp1=hp1, n_reads_hp2=hp2, n_reads_untagged=untagged,
+    )
+
+
+def _entry(cn_model):
+    return pipeline.GeneManifestEntry(
+        gene="G", gene_class="II", segment=None, calibrator=False,
+        low_cn_floor=None, cn_model=cn_model,
+    )
+
+
+@pytest.mark.parametrize("cn_model,cn,hp,expected", [
+    ("variable_0_2", 1.35, (633, 0, 88), True),      # HG00097 DRB2
+    ("variable_0_2", 1.35, (600, 60, 88), False),    # other HP > 5% of tagged
+    ("variable_0_2", 1.35, (60, 0, 200), False),     # < 50% of reads tagged
+    ("variable_0_2", 2.10, (633, 0, 88), False),     # depth clearly 2 copies
+    ("diploid_typical", 1.35, (633, 0, 88), False),  # keeps tag-dropout fallback
+    (None, 1.35, (633, 0, 88), False),
+])
+def test_hp_evidence_override_only_for_ambiguous_cn_variable_genes(cn_model, cn, hp, expected):
+    assert pipeline._hp_evidence_overrides_ambiguous_cn(_entry(cn_model), cn, _routing(*hp), 1) is expected
