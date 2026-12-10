@@ -30,10 +30,12 @@ from hlaont.resources.templates.sources import (
     cds_nucleotide_sequence,
 )
 
-# Schema history: 6 cds_catalogue gained partial + exon_numbers (and partial
-# records); 5 meta gained gtf_template_allele; 4 meta gained
-# nearest_ipd_match; 3 added ref.gene.cds_catalogue.tsv.gz.
-POOL_SCHEMA_VERSION = 6
+# Schema history: 7 DRB2/6/7/8/9 templates (drb.* seed-search bundle), so
+# older pools fail check_db_dir instead of typing them with no templates;
+# 6 cds_catalogue gained partial + exon_numbers (and partial records); 5
+# meta gained gtf_template_allele; 4 meta gained nearest_ipd_match; 3 added
+# ref.gene.cds_catalogue.tsv.gz.
+POOL_SCHEMA_VERSION = 7
 
 
 def load_target_genes(genes_yaml: Path) -> tuple[set[str], dict[str, int]]:

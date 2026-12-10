@@ -372,13 +372,18 @@ def test_determinism_across_reruns(tmp_path: Path) -> None:
     assert recs1 == recs2
 
 
-def test_checked_in_drb_bundle_loads_with_models_and_new_names() -> None:
+def test_checked_in_drb_bundle_loads_with_models_and_ipd_names() -> None:
     """The shipped drb.* bundle: all five DRB pseudogenes, a gene model per
-    record, and display names marked `:new` (IPD holds only fragments)."""
+    record, an IPD allele in the template column, and an allele name that
+    is that IPD allele (fragment matches exactly) or GENE*f1:new."""
     from hlaont.resources.templates.assembly_sources import DEFAULT_BUNDLE_DIR
 
     genes = {"HLA-DRB2", "HLA-DRB6", "HLA-DRB7", "HLA-DRB8", "HLA-DRB9"}
     records = list(BundledAssemblySource(genes=genes, bundle_dir=DEFAULT_BUNDLE_DIR, prefix="drb").records())
     assert {r.gene for r in records} == genes
     assert all(r.gene_model is not None and r.gene_model.exons for r in records)
-    assert all(r.nearest_ipd_match is None or r.nearest_ipd_match.endswith(":new") for r in records)
+    for r in records:
+        assert r.gtf_template_allele is not None and not r.gtf_template_allele.endswith("new")
+        assert r.nearest_ipd_match is not None
+        name = r.nearest_ipd_match
+        assert name == r.gtf_template_allele or (name.endswith(":new") and name.count(":") == 1)
