@@ -103,6 +103,44 @@ def _load_target_anchor_lengths(anchors_meta_path: Path) -> dict[str, dict[str, 
     return lengths
 
 
+def _load_anchor_n_counts(anchors_meta_path: Path) -> dict[str, int]:
+    """anchor -> number of N bases, from the anchors.fa.gz beside the meta
+    file (empty if absent). Hard-masked segments (e.g. HLA-DRB9's L1PA5)
+    can never be covered, so they are excluded from the depth denominator."""
+    fa = anchors_meta_path.parent / "anchors.fa.gz"
+    if not fa.exists():
+        return {}
+    counts: dict[str, int] = {}
+    name = None
+    with gzip.open(fa, "rt") as fh:
+        for line in fh:
+            if line.startswith(">"):
+                name = line[1:].split()[0]
+                counts[name] = 0
+            elif name is not None:
+                counts[name] += line.count("N") + line.count("n")
+    return {k: v for k, v in counts.items() if v}
+
+
+def _read_gene_bases(hits: Sequence, length: int) -> float:
+    """Aligned anchor bases for one read on one anchor: sum of hits that
+    overlap neither on the anchor nor on the read (greedy, longest first),
+    so an alignment split around a masked segment counts in full while
+    secondary placements of the same read segment do not. Hits without
+    coordinates fall back to coverage x length (best single hit)."""
+    if any(h.ref_start is None or h.query_start is None for h in hits):
+        return max(h.coverage * length for h in hits)
+    chosen: list = []
+    for h in sorted(hits, key=lambda h: h.ref_end - h.ref_start, reverse=True):
+        if all(
+            (h.ref_end <= c.ref_start or h.ref_start >= c.ref_end)
+            and (h.query_end <= c.query_start or h.query_start >= c.query_end)
+            for c in chosen
+        ):
+            chosen.append(h)
+    return float(sum(h.ref_end - h.ref_start for h in chosen))
+
+
 def stage0_depth_by_gene(
     reads: Sequence[CandidateRead],
     *,
@@ -110,29 +148,37 @@ def stage0_depth_by_gene(
 ) -> dict[str, float]:
     """Per-gene depth from Stage 0's sieve hits (no realignment).
 
-    Per read and gene, keep the best hit (a read can hit several of a gene's
-    near-identical anchors); aligned bases = coverage x anchor length. Sum
-    per gene and divide by the mean length of the gene's target anchors."""
+    Per read and anchor, aligned bases = the read's non-overlapping hits on
+    that anchor (`_read_gene_bases`; split alignments around a masked
+    segment add up). Per read and gene keep the best anchor (a read can hit
+    several of a gene's near-identical anchors). Sum per gene and divide by
+    the mean unmasked (non-N) length of the gene's target anchors."""
     if not reads:
         return {}
     anchor_lengths = _load_target_anchor_lengths(anchors_meta_path)
+    n_counts = _load_anchor_n_counts(anchors_meta_path)
 
     aligned_bases: dict[str, float] = {}
     for r in reads:
-        best_bases_by_gene: dict[str, float] = {}
+        hits_by_anchor: dict[tuple[str, str], list] = {}
         for h in r.hits:
-            length = anchor_lengths.get(h.gene, {}).get(h.allele)
-            if length is None:
+            if anchor_lengths.get(h.gene, {}).get(h.allele) is None:
                 continue
-            bases = h.coverage * length
-            if bases > best_bases_by_gene.get(h.gene, -1.0):
-                best_bases_by_gene[h.gene] = bases
+            hits_by_anchor.setdefault((h.gene, h.allele), []).append(h)
+        best_bases_by_gene: dict[str, float] = {}
+        for (gene, allele), hs in hits_by_anchor.items():
+            bases = _read_gene_bases(hs, anchor_lengths[gene][allele])
+            if bases > best_bases_by_gene.get(gene, -1.0):
+                best_bases_by_gene[gene] = bases
         for gene, bases in best_bases_by_gene.items():
             aligned_bases[gene] = aligned_bases.get(gene, 0.0) + bases
 
     depth: dict[str, float] = {}
     for gene, bases in aligned_bases.items():
-        lengths = list(anchor_lengths.get(gene, {}).values())
+        lengths = [
+            length - n_counts.get(allele, 0)
+            for allele, length in anchor_lengths.get(gene, {}).items()
+        ]
         if lengths:
             depth[gene] = bases / statistics.mean(lengths)
     return depth

@@ -31,3 +31,17 @@ anchor_edge_distance_bp: 200
 # match is a decoy/paralog, with no target hit this close, is dropped
 # entirely -- this is what makes the decoy anchors do their job.
 mismatch_rate_multiplier: 10.0
+
+# Per-gene absolute ceiling on a target hit's mismatch rate (NM / aligned
+# anchor bp); a hit above it does not qualify. For genes whose anchors share
+# long ~85% homology with loci no anchor covers, where the multiplier above
+# can't help (the paralogous target IS the read's best hit).
+# HLA-DRB2 (2026-12-11, HG00097.30x vs its own assemblies; diag/drb2_origin
+# in hlaont-bench): truth = 1 copy, called CN 2.3. Of 171 reads sieved to
+# DRB2, 60 came from DRB2 (mismatch rate p90 0.029) and 111 from DRB2-like
+# segments next to DRB9 (both haplotypes), DRB6's flank and scattered
+# repeats (p10 0.075, median 0.09-0.16). 0.06 keeps 58/60 and drops 108/111.
+# DRB2's 14 anchors are within ~3% of each other. Not validated for other
+# genes -- don't add one without the same per-sample truth check.
+max_mismatch_rate_by_gene:
+  HLA-DRB2: 0.06

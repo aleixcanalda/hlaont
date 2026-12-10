@@ -165,3 +165,48 @@ def test_default_params_load_from_resources_models():
     assert params.min_anchor_coverage == 0.1
     assert params.anchor_edge_distance_bp == 200
     assert params.mismatch_rate_multiplier == 10.0
+
+
+def _mutate_every(seq: str, step: int) -> str:
+    swap = {"A": "C", "C": "G", "G": "T", "T": "A"}
+    return "".join(swap[c] if i % step == step // 2 else c for i, c in enumerate(seq))
+
+
+def test_per_gene_mismatch_ceiling_drops_divergent_hit(tmp_path):
+    # ~4% substitutions vs the target: kept with no ceiling (it is the
+    # read's best hit, so the relative multiplier can't drop it), dropped
+    # once TESTGENE-A has a 2% ceiling, kept again at 10%.
+    fasta, meta = _write_anchors(tmp_path)
+    fq = _write_fastq(tmp_path, {"r1": _mutate_every(TARGET_SEQ[100:900], 25)})
+
+    def run(**kw):
+        stats = SieveStats()
+        reads = list(sieve_fastq(fq, anchors_path=fasta, anchors_meta_path=meta,
+                                 params=_params(tmp_path, **kw), stats=stats))
+        return reads, stats
+
+    reads, _ = run()
+    assert len(reads) == 1 and 0.02 < reads[0].hits[0].mismatch_rate < 0.1
+    reads, stats = run(max_mismatch_rate_by_gene={"TESTGENE-A": 0.02})
+    assert reads == [] and stats.n_dropped_no_qualifying_alignment == 1
+    reads, _ = run(max_mismatch_rate_by_gene={"TESTGENE-A": 0.10})
+    assert len(reads) == 1
+
+
+def test_hits_carry_anchor_and_read_coordinates(tmp_path):
+    fasta, meta = _write_anchors(tmp_path)
+    fq = _write_fastq(tmp_path, {"r1": TARGET_SEQ[200:800]})
+    reads = list(sieve_fastq(fq, anchors_path=fasta, anchors_meta_path=meta,
+                             params=_params(tmp_path)))
+    h = reads[0].hits[0]
+    assert (h.ref_start, h.ref_end) == (200, 800)
+    assert (h.query_start, h.query_end) == (0, 600)
+
+
+def test_sieve_params_load_reads_optional_ceiling(tmp_path):
+    p = tmp_path / "sieve.yaml"
+    p.write_text("min_anchor_coverage: 0.1\nanchor_edge_distance_bp: 200\n"
+                 "mismatch_rate_multiplier: 10.0\n")
+    assert SieveParams.load(p).max_mismatch_rate_by_gene == {}
+    p.write_text(p.read_text() + "max_mismatch_rate_by_gene:\n  HLA-DRB2: 0.06\n")
+    assert SieveParams.load(p).max_mismatch_rate_by_gene == {"HLA-DRB2": 0.06}

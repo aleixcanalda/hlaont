@@ -273,3 +273,38 @@ def test_stage0_depth_empty_reads_returns_empty(tmp_path):
     anchors_meta = _write_empty_anchors_meta(tmp_path)
     depth = stage0_depth_by_gene([], anchors_meta_path=anchors_meta)
     assert depth == {}
+
+
+def _pos_hit(gene, allele, r_st, r_en, q_st, q_en, length=_ANCHOR_LEN):
+    return AnchorHit(gene=gene, allele=allele, coverage=(r_en - r_st) / length,
+                     mismatch_rate=0.0, ref_start=r_st, ref_end=r_en,
+                     query_start=q_st, query_end=q_en)
+
+
+def test_split_alignment_on_one_anchor_counts_in_full(tmp_path):
+    # One read aligned in two pieces around a gap (e.g. a hard-masked
+    # segment): both pieces count, not just the larger one.
+    meta = _write_anchors_meta(tmp_path, {"TESTA-anchor": _ANCHOR_LEN})
+    r = _read("r", (_pos_hit("TESTA", "TESTA-anchor", 0, 200, 0, 200),
+                    _pos_hit("TESTA", "TESTA-anchor", 300, 500, 300, 500)))
+    assert stage0_depth_by_gene([r], anchors_meta_path=meta)["TESTA"] == pytest.approx(400 / _ANCHOR_LEN)
+
+
+def test_overlapping_or_secondary_hits_are_not_double_counted(tmp_path):
+    meta = _write_anchors_meta(tmp_path, {"TESTA-anchor": _ANCHOR_LEN, "TESTA-anchor2": _ANCHOR_LEN})
+    r = _read("r", (
+        _pos_hit("TESTA", "TESTA-anchor", 0, 300, 0, 300),
+        _pos_hit("TESTA", "TESTA-anchor", 250, 450, 250, 450),   # overlaps on anchor
+        _pos_hit("TESTA", "TESTA-anchor", 320, 480, 0, 160),     # same read segment again
+        _pos_hit("TESTA", "TESTA-anchor2", 0, 350, 0, 350),      # other anchor: best-of, not sum
+    ))
+    assert stage0_depth_by_gene([r], anchors_meta_path=meta)["TESTA"] == pytest.approx(350 / _ANCHOR_LEN)
+
+
+def test_masked_bases_excluded_from_depth_denominator(tmp_path):
+    meta = _write_anchors_meta(tmp_path, {"TESTA-anchor": _ANCHOR_LEN})
+    with gzip.open(tmp_path / "anchors.fa.gz", "wt") as fh:
+        fh.write(">TESTA-anchor\n" + "A" * 200 + "N" * 100 + "C" * 200 + "\n")
+    r = _read("r", (_pos_hit("TESTA", "TESTA-anchor", 0, 200, 0, 200),
+                    _pos_hit("TESTA", "TESTA-anchor", 300, 500, 300, 500)))
+    assert stage0_depth_by_gene([r], anchors_meta_path=meta)["TESTA"] == pytest.approx(1.0)

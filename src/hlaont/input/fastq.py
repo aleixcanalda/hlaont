@@ -46,6 +46,9 @@ class SieveParams:
     min_anchor_coverage: float
     anchor_edge_distance_bp: int
     mismatch_rate_multiplier: float
+    # gene -> absolute mismatch-rate ceiling for that gene's anchor hits
+    # (empty = no ceiling; see stage0_fastq_sieve.yaml).
+    max_mismatch_rate_by_gene: dict[str, float] = field(default_factory=dict)
 
     @classmethod
     def load(cls, path: Path = DEFAULT_PARAMS) -> "SieveParams":
@@ -54,6 +57,9 @@ class SieveParams:
             min_anchor_coverage=float(d["min_anchor_coverage"]),
             anchor_edge_distance_bp=int(d["anchor_edge_distance_bp"]),
             mismatch_rate_multiplier=float(d["mismatch_rate_multiplier"]),
+            max_mismatch_rate_by_gene={
+                str(g): float(v) for g, v in (d.get("max_mismatch_rate_by_gene") or {}).items()
+            },
         )
 
 
@@ -63,6 +69,13 @@ class AnchorHit:
     allele: str
     coverage: float
     mismatch_rate: float
+    # Anchor (ref) and read (query) coordinates of the hit; None for
+    # synthetic hits. Used by cn.stage0_depth_by_gene to sum split
+    # alignments (e.g. across a hard-masked anchor segment).
+    ref_start: int | None = None
+    ref_end: int | None = None
+    query_start: int | None = None
+    query_end: int | None = None
 
 
 @dataclass(frozen=True)
@@ -94,9 +107,9 @@ def _load_allele_role(meta_path: Path) -> dict[str, tuple[str, str]]:
 
 def _run_minimap2(
     anchors_path: Path, fastq_path: Path, n_threads: int
-) -> dict[str, list[tuple[str, int, int, int, int]]]:
+) -> dict[str, list[tuple[str, int, int, int, int, int, int]]]:
     """Run minimap2 (anchors as index, reads as query) and group hits by
-    read: read_id -> [(anchor, anchor_len, a_start, a_end, nm)]."""
+    read: read_id -> [(anchor, anchor_len, a_start, a_end, nm, q_start, q_end)]."""
     proc = subprocess.run(
         [
             "minimap2",
@@ -110,16 +123,17 @@ def _run_minimap2(
         text=True,
         check=True,
     )
-    hits_by_read: dict[str, list[tuple[str, int, int, int, int]]] = {}
+    hits_by_read: dict[str, list[tuple[str, int, int, int, int, int, int]]] = {}
     for line in proc.stdout.splitlines():
         fields = line.split("\t")
-        read_id, ctg, ctg_len, r_st, r_en = (
-            fields[0], fields[5], int(fields[6]), int(fields[7]), int(fields[8])
+        read_id, q_st, q_en, ctg, ctg_len, r_st, r_en = (
+            fields[0], int(fields[2]), int(fields[3]),
+            fields[5], int(fields[6]), int(fields[7]), int(fields[8])
         )
         nm = next((int(f[5:]) for f in fields[12:] if f.startswith("NM:i:")), None)
         if nm is None:
             raise ValueError(f"minimap2 PAF line missing NM tag: {line!r}")
-        hits_by_read.setdefault(read_id, []).append((ctg, ctg_len, r_st, r_en, nm))
+        hits_by_read.setdefault(read_id, []).append((ctg, ctg_len, r_st, r_en, nm, q_st, q_en))
     return hits_by_read
 
 
@@ -150,10 +164,11 @@ def sieve_fastq(
             read_id: str = entry.name
             sequence: str = entry.sequence
 
-            # (gene, role, allele, mismatch_rate, coverage) for every hit
-            # that survives the coverage-or-edge-proximity test.
-            qualifying: list[tuple[str, str, str, float, float]] = []
-            for ctg, ctg_len, r_st, r_en, nm in hits_by_read.get(read_id, []):
+            # (gene, role, allele, mismatch_rate, coverage, (r_st, r_en,
+            # q_st, q_en)) for every hit that survives the coverage-or-
+            # edge-proximity test and any per-gene mismatch-rate ceiling.
+            qualifying: list[tuple[str, str, str, float, float, tuple[int, int, int, int]]] = []
+            for ctg, ctg_len, r_st, r_en, nm, q_st, q_en in hits_by_read.get(read_id, []):
                 match_len = r_en - r_st
                 if match_len <= 0:
                     continue
@@ -174,7 +189,14 @@ def sieve_fastq(
                     )
                 gene, role = allele_role[ctg]
                 mismatch_rate = nm / match_len
-                qualifying.append((gene, role, ctg, mismatch_rate, coverage))
+                # Absolute ceiling for genes whose anchors share long ~85%
+                # homology with unanchored loci (HLA-DRB2: segments next to
+                # DRB9 / DRB6). Such reads' best hit IS the paralogous
+                # target, so the relative multiplier below cannot drop them.
+                cap = params.max_mismatch_rate_by_gene.get(gene)
+                if role == "target" and cap is not None and mismatch_rate > cap:
+                    continue
+                qualifying.append((gene, role, ctg, mismatch_rate, coverage, (r_st, r_en, q_st, q_en)))
 
             if not qualifying:
                 stats.n_dropped_no_qualifying_alignment += 1
@@ -182,11 +204,14 @@ def sieve_fastq(
 
             # Drop reads with no target hit within the multiplier of their
             # best (lowest) mismatch rate over all anchors, decoys included.
-            best_score = min(score for _, _, _, score, _ in qualifying)
+            best_score = min(q[3] for q in qualifying)
             threshold = params.mismatch_rate_multiplier * best_score
             target_hits = tuple(
-                AnchorHit(gene=gene, allele=allele, coverage=coverage, mismatch_rate=score)
-                for gene, role, allele, score, coverage in qualifying
+                AnchorHit(
+                    gene=gene, allele=allele, coverage=coverage, mismatch_rate=score,
+                    ref_start=pos[0], ref_end=pos[1], query_start=pos[2], query_end=pos[3],
+                )
+                for gene, role, allele, score, coverage, pos in qualifying
                 if role == "target" and score <= threshold
             )
 
