@@ -39,6 +39,8 @@ hlaont run SAMPLE_ID reads.fastq --db-dir hlaont_db/ --out-dir OUT/
 
 `--db-dir` can also be set once with `export HLAONT_DB=hlaont_db/`; without either, the pool lives inside the installed package.
 
+The assembly bundle supplies templates IPD-IMGT/HLA lacks: HLA-N/P/T/U/W/Y/R, C4A/C4B, and the HLA-DRB2/6/7/8/9 pseudogenes (`resources/templates/assembly_bundle/`). `update-db` merges them into the pool automatically, and the shipped anchor set already recruits reads for all of them, so no extra step is needed.
+
 `hlaont update-anchors --db-dir hlaont_db/` rebuilds the anchor set against a new pool (maintainers only; needs `cd-hit-est` on PATH).
 
 ## Usage
