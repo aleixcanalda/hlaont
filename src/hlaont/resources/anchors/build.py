@@ -10,6 +10,9 @@
 Role comes from resources/genes.yaml (invariant 5); structural genes (C4)
 are targets so Stage 0 recruits their reads. HLA-DRB2/6/7/8/9 are targets
 clustered from the seed-search assembly bundle (assembly_bundle/drb.*).
+
+Genes with `anchor_repeat_mask: true` (HLA-DRB9) then have dispersed
+repeats hard-masked to N (repeat_mask.py, repeat_mask.fa.gz).
 """
 from __future__ import annotations
 
@@ -20,6 +23,8 @@ import zlib
 from pathlib import Path
 
 import yaml
+
+from hlaont.resources.anchors import repeat_mask
 
 HERE = Path(__file__).parent
 REPO_ROOT = HERE.parent.parent
@@ -159,6 +164,22 @@ def main() -> int:
 
     rows.sort(key=lambda r: (r["role"], r["gene"], r["allele"]))
 
+    # 4. Hard-mask dispersed repeats for genes.yaml `anchor_repeat_mask:
+    # true` genes (repeat_mask.py; HLA-DRB9's L1PA5).
+    mask_genes = {g["gene"] for g in manifest if g.get("anchor_repeat_mask")}
+    to_mask = {r["allele"]: r["sequence"] for r in rows if r["gene"] in mask_genes}
+    masked = repeat_mask.mask_intervals(to_mask)
+    for r in rows:
+        if r["allele"] in masked:
+            r["sequence"] = repeat_mask.apply_mask(r["sequence"], masked[r["allele"]])
+    for gene in sorted(mask_genes):
+        n_hit = sum(1 for r in rows if r["gene"] == gene and r["allele"] in masked)
+        n_all = sum(1 for r in rows if r["gene"] == gene)
+        print(f"[anchors] repeat-masked {n_hit}/{n_all} {gene} anchors", file=sys.stderr)
+        if n_all and not n_hit:
+            print(f"[anchors] WARNING: {gene} has anchor_repeat_mask but no anchor hit "
+                  f"{repeat_mask.REPEAT_LIBRARY.name} -- check the library", file=sys.stderr)
+
     def csize_str(v):
         return "unknown" if v is None else str(v)
 
@@ -211,6 +232,13 @@ def main() -> int:
                               "FuFiHLA-ported set too. No anchor exists for these "
                               "genes -- needs a non-IPD source (DESIGN.md S2d).",
         "missing_target_anchors": missing_target_anchors,
+        "repeat_masked": {
+            "library": repeat_mask.REPEAT_LIBRARY.name,
+            "params": f"minimap2 -x asm20; hits >= {repeat_mask.MIN_HIT_BP} bp, "
+                      f"padded {repeat_mask.PAD_BP} bp, replaced with N",
+            "genes": sorted(mask_genes),
+            "intervals": {a: [list(iv) for iv in ivs] for a, ivs in sorted(masked.items())},
+        },
         "c4a_c4b_note": "2026-08-25: C4A/C4B anchors are now built (cd-hit-derived, "
                          "sourced from resources/templates/assembly_bundle/c4.fa.gz, "
                          "real hla_seq/ per-haplotype extraction -- see "

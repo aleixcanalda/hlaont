@@ -485,6 +485,10 @@ genes:
     tier: 4
     audit_genomic_v3.65.0: 0
     assembly_extraction: seed_search
+    # Anchors carry a 3.1 kb L1PA5 (~16 MHC copies) that recruited reads
+    # from all of them (CN ~11); update-anchors N-masks it
+    # (anchors/repeat_mask.py, repeat_mask.fa.gz).
+    anchor_repeat_mask: true
 
   # --- Deferred module, not template-pool genes (DESIGN S2f) ---
   # anchor_source: c4_bundle: anchor candidates come from the C4 bundle

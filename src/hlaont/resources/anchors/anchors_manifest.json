@@ -1,10 +1,6 @@
 {
   "c4a_c4b_note": "2026-08-25: C4A/C4B anchors are now built (cd-hit-derived, sourced from resources/templates/assembly_bundle/c4.fa.gz, real hla_seq/ per-haplotype extraction -- see prepare_candidates.py). They still have no star-allele template pool (DESIGN.md S2f) -- these anchors exist purely to recruit reads for stages/c4_cn.py's depth-ratio total CN, not for typing.",
-  "known_unresolved_genes": [
-    "HLA-DRB6",
-    "HLA-DRB8",
-    "HLA-DRB9"
-  ],
+  "known_unresolved_genes": [],
   "missing_target_anchors": [],
   "records_per_gene": {
     "C4A": {
@@ -84,8 +80,8 @@
       "target": 17
     },
     "HLA-DRB2": {
-      "decoy": 1,
-      "target": 0
+      "decoy": 0,
+      "target": 14
     },
     "HLA-DRB3": {
       "decoy": 0,
@@ -99,9 +95,21 @@
       "decoy": 0,
       "target": 6
     },
+    "HLA-DRB6": {
+      "decoy": 0,
+      "target": 4
+    },
     "HLA-DRB7": {
-      "decoy": 1,
-      "target": 0
+      "decoy": 0,
+      "target": 4
+    },
+    "HLA-DRB8": {
+      "decoy": 0,
+      "target": 1
+    },
+    "HLA-DRB9": {
+      "decoy": 0,
+      "target": 4
     },
     "HLA-E": {
       "decoy": 0,
@@ -188,6 +196,39 @@
       "target": 2
     }
   },
+  "repeat_masked": {
+    "genes": [
+      "HLA-DRB9"
+    ],
+    "intervals": {
+      "HLA-DRB9*asm006db97d80": [
+        [
+          2695,
+          5910
+        ]
+      ],
+      "HLA-DRB9*asm15cef04a71": [
+        [
+          2694,
+          5935
+        ]
+      ],
+      "HLA-DRB9*asm212d0f94fe": [
+        [
+          2695,
+          5936
+        ]
+      ],
+      "HLA-DRB9*asm82a40121d7": [
+        [
+          2694,
+          5932
+        ]
+      ]
+    },
+    "library": "repeat_mask.fa.gz",
+    "params": "minimap2 -x asm20; hits >= 300 bp, padded 50 bp, replaced with N"
+  },
   "sources": {
     "FuFiHLA-ported": {
       "provenance": "github.com/jingqing-hu/FuFiHLA v0.2.3, share/fufihla/dps-dat/136ref.fa.gz, MIT licensed (see vendor/FUFIHLA_LICENSE). Not re-derived.",
@@ -196,12 +237,12 @@
     "cd-hit-derived": {
       "note": "Provisional threshold, not yet validated against a real ONT/HiFi recruitment experiment (DESIGN.md S6).",
       "params": "cd-hit-est -c 0.98 -n 10 -g 1",
-      "records": 83
+      "records": 108
     },
     "ipd-singleton": {
       "records": 2
     }
   },
-  "total_records": 187,
+  "total_records": 212,
   "unresolved_reason": "Zero non-partial IPD records; absent from the FuFiHLA-ported set too. No anchor exists for these genes -- needs a non-IPD source (DESIGN.md S2d)."
 }
