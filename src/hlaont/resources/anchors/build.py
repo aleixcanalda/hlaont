@@ -4,12 +4,12 @@
 1. FuFiHLA's 136 anchors, ported verbatim (resources/anchors/vendor/, MIT).
 2. cd-hit-est representatives for target genes without ported anchors,
    including C4A/C4B from the C4 bundle (see prepare_candidates.py).
-3. Singleton decoys for tier-4 genes with one non-partial IPD record (DRB2,
-   DRB7).
+3. Singleton decoys for untyped tier-4 genes with a non-partial IPD
+   record (none at present).
 
 Role comes from resources/genes.yaml (invariant 5); structural genes (C4)
-are targets so Stage 0 recruits their reads. HLA-DRB6/8/9 have no anchor
-(no non-partial IPD record).
+are targets so Stage 0 recruits their reads. HLA-DRB2/6/7/8/9 are targets
+clustered from the seed-search assembly bundle (assembly_bundle/drb.*).
 """
 from __future__ import annotations
 
@@ -38,7 +38,9 @@ OUT_MANIFEST = HERE / "anchors_manifest.json"
 TARGET_IDENTITY = 0.98
 TARGET_WORD_SIZE = 10
 
-KNOWN_UNRESOLVED = ["HLA-DRB6", "HLA-DRB8", "HLA-DRB9"]  # zero non-partial IPD records
+# Genes with no anchor source at all. DRB6/8/9 were here until the
+# seed-search bundle gave them templates.
+KNOWN_UNRESOLVED: list[str] = []
 
 
 def read_gzip_first_member_text(path: Path) -> str:

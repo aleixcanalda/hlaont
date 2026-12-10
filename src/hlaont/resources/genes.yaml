@@ -13,6 +13,10 @@
 #   assembly_extraction: gtf_coordinate (HLA-N/P/T/U/W/Y/R): templates
 #     extracted from hla_seq/ assemblies (assembly_sources.py; prefers the v2
 #     re-annotation, which adds HLA-R).
+#   assembly_extraction: seed_search (HLA-DRB2/6/7/8/9): Immuannot cannot
+#     annotate these (IPD holds only exon fragments), so templates come from
+#     aligning Ensembl seeds to the hla_seq/ assemblies (hlaont-bench
+#     scripts/build_drb_bundle.py -> assembly_bundle/drb.*).
 #   audit_hla_seq_v1: distinct assembly-derived sequences (provenance only).
 #   excluded: HLA-Cw is a legacy alias, not a gene.
 #
@@ -431,47 +435,56 @@ genes:
   - gene: HLA-DRB2
     class: II
     segment: drb_block
-    cn_model: null
+    cn_model: variable_0_2     # DR-group linked: found on 189/462 hla_seq haplotypes
     calibrator: false
-    typing_module: null
+    typing_module: template_polish
     tier: 4
     audit_genomic_v3.65.0: 0
+    assembly_extraction: seed_search
+    low_cn_floor: 0.5          # as DRB3/4/5 (DRB-paralog read leakage); provisional
 
   - gene: HLA-DRB6
     class: II
     segment: drb_block
-    cn_model: null
+    cn_model: variable_0_2     # DR-group linked: found on 122/462 hla_seq haplotypes
     calibrator: false
-    typing_module: null
+    typing_module: template_polish
     tier: 4
     audit_genomic_v3.65.0: 0
+    assembly_extraction: seed_search
+    low_cn_floor: 0.5          # as DRB3/4/5 (DRB-paralog read leakage); provisional
 
   - gene: HLA-DRB7
     class: II
     segment: drb_block
-    cn_model: null
+    cn_model: variable_0_2     # DR-group linked: found on 126/462 hla_seq haplotypes
     calibrator: false
-    typing_module: null
+    typing_module: template_polish
     tier: 4
     audit_genomic_v3.65.0: 0
+    assembly_extraction: seed_search
+    low_cn_floor: 0.5          # as DRB3/4/5 (DRB-paralog read leakage); provisional
 
   - gene: HLA-DRB8
     class: II
     segment: drb_block
-    cn_model: null
+    cn_model: variable_0_2     # DR-group linked: found on 126/462 hla_seq haplotypes
     calibrator: false
-    typing_module: null
+    typing_module: template_polish
     tier: 4
     audit_genomic_v3.65.0: 0
+    assembly_extraction: seed_search
+    low_cn_floor: 0.5          # as DRB3/4/5 (DRB-paralog read leakage); provisional
 
   - gene: HLA-DRB9
     class: II
     segment: drb_block
-    cn_model: null
+    cn_model: diploid_typical  # found on 462/462 hla_seq haplotypes (drb_bundle_manifest.json)
     calibrator: false
-    typing_module: null
+    typing_module: template_polish
     tier: 4
     audit_genomic_v3.65.0: 0
+    assembly_extraction: seed_search
 
   # --- Deferred module, not template-pool genes (DESIGN S2f) ---
   # anchor_source: c4_bundle: anchor candidates come from the C4 bundle

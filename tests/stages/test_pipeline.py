@@ -411,6 +411,65 @@ def test_run_sample_collapses_zero_read_haplotype_despite_high_lrt(tmp_path, mon
         assert hc.n_reads_assigned == 21  # all 21 real reads, once collapsed to the one dominant candidate
 
 
+def test_run_sample_phased_low_qv_haplotype_counts_as_not_called(tmp_path, monkeypatch):
+    """HG02026 HLA-A shape: both HPs typed, but HP2's consensus is below the
+    calls.tsv mean-QV floor, so only HP1 would reach calls.tsv. Depth CN 2
+    -> fall back to the unphased call (both alleles), as for tag dropout."""
+    rng = random.Random(123)
+    allele_a = _random_seq(700, rng)
+    allele_b = _mutate(allele_a, 5, random.Random(1))
+    calib_a = _random_seq(700, random.Random(55))
+    calib_b = _mutate(calib_a, 5, random.Random(2))
+    pool_fasta, pool_meta, models_path, cds_catalogue = _write_pool(tmp_path, {
+        "GENE1*01:01:01:01": ("GENE1", allele_a),
+        "GENE1*01:02:01:01": ("GENE1", allele_b),
+        "CALIB1*01:01:01:01": ("CALIB1", calib_a),
+        "CALIB1*01:02:01:01": ("CALIB1", calib_b),
+    })
+    anchors_path, anchors_meta_path = _write_anchors(tmp_path, {
+        "GENE1-anchor": ("GENE1", allele_a),
+        "CALIB1-anchor": ("CALIB1", calib_a),
+    })
+    genes_yaml = _write_genes_yaml(tmp_path)
+    reads = (
+        [(f"a{i}", allele_a) for i in range(10)]
+        + [(f"b{i}", allele_b) for i in range(10)]
+        + [(f"ca{i}", calib_a) for i in range(10)]
+        + [(f"cb{i}", calib_b) for i in range(10)]
+    )
+    fastq_path = _write_fastq(tmp_path, reads)
+    phase_tags = {f"a{i}": (1, 100) for i in range(10)}
+    phase_tags.update({f"b{i}": (2, 100) for i in range(10)})
+    mini_bam_path = _write_mini_bam_with_phase_tags(tmp_path, phase_tags)
+
+    # lower HP2's phased consensus QV (both HPs are built together)
+    real_pair = pipeline.build_phased_pair_consensus
+
+    def _pair(*args, **kwargs):
+        haps = real_pair(*args, **kwargs)
+        return {hp: dataclasses.replace(h, qv=tuple(10 for _ in h.qv)) if hp == 2 else h for hp, h in haps.items()}
+
+    monkeypatch.setattr(pipeline, "build_phased_pair_consensus", _pair)
+
+    result = run_sample_phased(
+        "sample1", fastq_path, mini_bam_path,
+        pool_fasta=pool_fasta, pool_meta=pool_meta, models_path=models_path,
+        cds_catalogue_path=cds_catalogue, genes_yaml=genes_yaml,
+        c4_pool_fasta=TINY_C4_FASTA, c4_pool_meta=TINY_C4_META, control_depth=_TEST_CONTROL_DEPTH,
+        compute_c4_chr17_control=False,
+        anchors_path=anchors_path, anchors_meta_path=anchors_meta_path,
+        n_threads=2,
+    )
+
+    routing = result.phasing_routing["GENE1"]
+    assert routing.routing == "unphased_fallback"
+    assert "HP2 QV 10.0 below mean QV 30" in routing.reason
+    assert "supports two copies" in routing.reason
+    gene1 = [hc for hc in result.haplotype_calls if hc.gene == "GENE1"]
+    assert {hc.called_allele for hc in gene1} == {"GENE1*01:01:01:01", "GENE1*01:02:01:01"}
+    assert {hc.haplotype_index for hc in gene1} == {0, 1}
+
+
 def test_run_sample_requalify_drops_low_qv_haplotype_reads(tmp_path, monkeypatch):
     """A haplotype whose consensus mean QV is below requalify_mean_qv (the
     DRB1 paralog-slot shape) has its reads dropped and Stage 2-3 rerun on
@@ -1176,6 +1235,34 @@ def test_decide_phase_routing_ps_conflict_falls_back():
     assert routing.routing == "unphased_fallback"
     assert "distinct PS phase" in routing.reason
     assert routing.ps_values_seen == (100, 200)
+
+
+def test_decide_phase_routing_dominant_ps_block_routes_phased():
+    """DRB1 shape: most tagged reads in one PS block, a stray read in
+    another -> phased on the dominant block, the stray read counted as
+    untagged."""
+    reads = [_fake_read(f"r{i}") for i in range(10)]
+    phase_map = {f"r{i}": ReadPhase(hp=1 + i % 2, ps=100) for i in range(9)}
+    phase_map["r9"] = ReadPhase(hp=1, ps=200)
+    routing = pipeline._decide_phase_routing(
+        "GENE1", reads, lambda r: phase_map[r.read_id], 0.5, min_dominant_ps_share=0.8,
+    )
+    assert routing.routing == "phased"
+    assert routing.ps_used == 100
+    assert routing.ps_values_seen == (100, 200)
+    assert (routing.n_reads_hp1, routing.n_reads_hp2, routing.n_reads_untagged) == (5, 4, 1)
+    assert "dominant PS block 100 holds 90%" in routing.reason
+
+
+def test_decide_phase_routing_no_dominant_ps_block_falls_back():
+    reads = [_fake_read(f"r{i}") for i in range(10)]
+    phase_map = {f"r{i}": ReadPhase(hp=1 + i % 2, ps=100 if i < 7 else 200) for i in range(10)}
+    routing = pipeline._decide_phase_routing(
+        "GENE1", reads, lambda r: phase_map[r.read_id], 0.5, min_dominant_ps_share=0.8,
+    )
+    assert routing.routing == "unphased_fallback"
+    assert "largest holding 70%" in routing.reason
+    assert routing.ps_used is None
 
 
 def test_decide_phase_routing_low_tagged_fraction_falls_back():

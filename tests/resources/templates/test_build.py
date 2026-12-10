@@ -273,3 +273,37 @@ def test_cds_catalogue_includes_partial_record_with_exon_numbers(tmp_path: Path)
     assert partial_row["exon_numbers"] == "2,3"
     assert partial_row["cds_sequence"] == partial_seq
     assert partial_row["cds_length"] == "150"
+
+
+def test_build_loads_seed_search_genes_from_drb_bundle(tmp_path: Path) -> None:
+    """genes.yaml `assembly_extraction: seed_search` genes (DRB2/6/7/8/9)
+    come from the drb.* bundle, with or without --hla-seq-dir."""
+    from hlaont.resources.templates.sources import GeneModel, TemplateRecord
+
+    dat_path = _write_hla_dat(tmp_path, {"HLA-TEST*01:01": "ACGT" * 250})
+    genes_yaml = _write_genes_yaml(tmp_path, extra_test_gene_fields="assembly_extraction: seed_search")
+    bundle_dir = tmp_path / "bundle"
+    bundle_dir.mkdir()
+    rec = TemplateRecord(
+        gene="HLA-TEST", ipd_id="ASM000000000001", allele="HLA-TEST*asm0000000001",
+        description="seed search", sequence="TGCA" * 250, genomic=True, fields=1,
+        source="hla_seq-assemblies-drb-seed-search", source_version="v",
+        gene_model=GeneModel(cds_exons=(), codon_start=1, utrs=(), exons=((1, 1, 100), (2, 901, 1000)),
+                             introns=((1, 101, 900),)),
+        nearest_ipd_match="HLA-TEST*01:01:new",
+    )
+    build.write_fasta_gz(bundle_dir / "drb.fa.gz", [rec])
+    build.write_meta_tsv_gz(bundle_dir / "drb.meta.tsv.gz", [rec])
+    build.write_gene_models_jsonl_gz(bundle_dir / "drb.models.jsonl.gz", [rec])
+
+    out_dir = tmp_path / "pool"
+    build.main([
+        "--genes-yaml", str(genes_yaml), "--raw-dir", str(tmp_path / "raw"),
+        "--out-dir", str(out_dir), "--ipd-dat", str(dat_path),
+        "--assembly-bundle-dir", str(bundle_dir),
+    ])
+    manifest = json.loads((out_dir / "manifest.json").read_text())
+    assert {s["name"] for s in manifest["sources"]} == {"IPD-IMGT/HLA", "hla_seq-assemblies-drb-bundle"}
+    assert manifest["records_per_gene"]["HLA-TEST"] == 2
+    with gzip.open(out_dir / "ref.gene.meta.tsv.gz", "rt") as fh:
+        assert "HLA-TEST*01:01:new" in fh.read()

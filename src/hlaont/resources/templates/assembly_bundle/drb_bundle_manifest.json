@@ -1,0 +1,47 @@
+{
+  "concordance": {
+    "exact_expected_set": 461,
+    "haplotypes_scored": 462,
+    "per_gene": {
+      "HLA-DRB2": {
+        "expected": 189,
+        "found_expected": 189,
+        "found_unexpected": 0
+      },
+      "HLA-DRB6": {
+        "expected": 121,
+        "found_expected": 121,
+        "found_unexpected": 1
+      },
+      "HLA-DRB7": {
+        "expected": 126,
+        "found_expected": 126,
+        "found_unexpected": 0
+      },
+      "HLA-DRB8": {
+        "expected": 126,
+        "found_expected": 126,
+        "found_unexpected": 0
+      },
+      "HLA-DRB9": {
+        "expected": 462,
+        "found_expected": 462,
+        "found_unexpected": 0
+      }
+    }
+  },
+  "generated_at": "2026-12-10T12:47:14.678696+00:00",
+  "hla_seq_snapshot_version": "hla_seq-2026-09-v2",
+  "min_identity": 0.9,
+  "min_seed_cov": 0.9,
+  "records_per_gene": {
+    "HLA-DRB2": 95,
+    "HLA-DRB6": 23,
+    "HLA-DRB7": 63,
+    "HLA-DRB8": 8,
+    "HLA-DRB9": 113
+  },
+  "seed_manifest": 116,
+  "source_hla_seq_dir_name": "hla_seq",
+  "total_records": 302
+}

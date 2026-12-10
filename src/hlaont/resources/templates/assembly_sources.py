@@ -229,21 +229,24 @@ class BundledAssemblySource:
     their original source/version; this class's name/version only identify
     the loader."""
 
-    def __init__(self, genes: set[str], bundle_dir: Path = DEFAULT_BUNDLE_DIR):
-        self.name = "hla_seq-assemblies-bundle"
+    def __init__(self, genes: set[str], bundle_dir: Path = DEFAULT_BUNDLE_DIR, prefix: str = "bundle"):
+        """`prefix`: file stem in `bundle_dir` -- "bundle" (HLA-N/P/T/U/W/Y/R,
+        build_assembly_bundle.py) or "drb" (DRB2/6/7/8/9 seed search)."""
+        self.name = "hla_seq-assemblies-bundle" if prefix == "bundle" else f"hla_seq-assemblies-{prefix}-bundle"
         self.version = HLA_SEQ_SNAPSHOT_VERSION
         self.genes = genes
         self.bundle_dir = bundle_dir
+        self.prefix = prefix
 
     def records(self) -> Iterator[TemplateRecord]:
-        meta_path = self.bundle_dir / "bundle.meta.tsv.gz"
-        models_path = self.bundle_dir / "bundle.models.jsonl.gz"
-        fasta_path = self.bundle_dir / "bundle.fa.gz"
+        meta_path = self.bundle_dir / f"{self.prefix}.meta.tsv.gz"
+        models_path = self.bundle_dir / f"{self.prefix}.models.jsonl.gz"
+        fasta_path = self.bundle_dir / f"{self.prefix}.fa.gz"
         for p in (meta_path, models_path, fasta_path):
             if not p.exists():
                 raise ValueError(
-                    f"assembly bundle missing {p} -- rerun build_assembly_bundle.py "
-                    f"against a real hla_seq/ directory, or pass --hla-seq-dir directly"
+                    f"assembly bundle missing {p} -- regenerate it ({self.prefix}.* bundle) "
+                    f"against a real hla_seq/ directory"
                 )
 
         gene_models: dict[str, GeneModel] = {}

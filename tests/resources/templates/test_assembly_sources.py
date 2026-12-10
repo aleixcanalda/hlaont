@@ -370,3 +370,15 @@ def test_determinism_across_reruns(tmp_path: Path) -> None:
     recs1 = [(r.allele, r.sequence, r.description) for r in src.records()]
     recs2 = [(r.allele, r.sequence, r.description) for r in src.records()]
     assert recs1 == recs2
+
+
+def test_checked_in_drb_bundle_loads_with_models_and_new_names() -> None:
+    """The shipped drb.* bundle: all five DRB pseudogenes, a gene model per
+    record, and display names marked `:new` (IPD holds only fragments)."""
+    from hlaont.resources.templates.assembly_sources import DEFAULT_BUNDLE_DIR
+
+    genes = {"HLA-DRB2", "HLA-DRB6", "HLA-DRB7", "HLA-DRB8", "HLA-DRB9"}
+    records = list(BundledAssemblySource(genes=genes, bundle_dir=DEFAULT_BUNDLE_DIR, prefix="drb").records())
+    assert {r.gene for r in records} == genes
+    assert all(r.gene_model is not None and r.gene_model.exons for r in records)
+    assert all(r.nearest_ipd_match is None or r.nearest_ipd_match.endswith(":new") for r in records)

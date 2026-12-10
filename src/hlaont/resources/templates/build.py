@@ -52,10 +52,10 @@ def load_target_genes(genes_yaml: Path) -> tuple[set[str], dict[str, int]]:
     return target, tier_by_gene
 
 
-def load_assembly_extraction_genes(genes_yaml: Path) -> set[str]:
-    """Genes with genes.yaml `assembly_extraction: gtf_coordinate`."""
+def load_assembly_extraction_genes(genes_yaml: Path, method: str = "gtf_coordinate") -> set[str]:
+    """Genes with genes.yaml `assembly_extraction: <method>`."""
     manifest = yaml.safe_load(genes_yaml.read_text())
-    return {g["gene"] for g in manifest["genes"] if g.get("assembly_extraction") == "gtf_coordinate"}
+    return {g["gene"] for g in manifest["genes"] if g.get("assembly_extraction") == method}
 
 
 def write_fasta_gz(path: Path, records: list[TemplateRecord]) -> None:
@@ -186,6 +186,16 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[build] WARNING: --hla-seq-dir not given and no bundle at "
                   f"{args.assembly_bundle_dir}; {sorted(gtf_genes)} get zero non-IPD "
                   f"templates this build.", file=sys.stderr)
+
+    # DRB2/6/7/8/9: only from the checked-in seed-search bundle (drb.*);
+    # AssemblyGTFSource cannot extract them (Immuannot never annotates them).
+    seed_genes = load_assembly_extraction_genes(args.genes_yaml, "seed_search")
+    if seed_genes:
+        if (args.assembly_bundle_dir / "drb.fa.gz").exists():
+            sources.append(BundledAssemblySource(genes=seed_genes, bundle_dir=args.assembly_bundle_dir, prefix="drb"))
+        else:
+            print(f"[build] WARNING: no drb.* bundle in {args.assembly_bundle_dir}; "
+                  f"{sorted(seed_genes)} get zero templates this build.", file=sys.stderr)
 
     all_records: list[TemplateRecord] = []
     seen: set[tuple[str, str]] = set()  # (gene, sequence) -- first-source-wins dedup,

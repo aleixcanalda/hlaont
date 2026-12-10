@@ -173,6 +173,14 @@ class GenePhaseRouting:
     n_reads_untagged: int
     # HP values (1/2) that produced a call; () unless routing == "phased".
     haplotypes_called: tuple[int, ...]
+    # PS block whose HP tags are used (the only one, or the dominant one);
+    # None unless routing == "phased". Reads tagged in other blocks are ignored.
+    ps_used: int | None = None
+
+
+# Haplotype calls below this mean QV are left out of calls.tsv (output.py)
+# and do not count as called when finalising phased routing. Provisional.
+DEFAULT_MIN_MEAN_QV = 30.0
 
 
 def _round_cn_estimate(cn_estimate: float) -> int:
@@ -688,11 +696,15 @@ def _decide_phase_routing(
     phase_of: Callable[[CandidateRead], ReadPhase],
     min_phased_tagged_fraction: float,
     *,
+    min_dominant_ps_share: float = 1.0,
     no_reads_reason: str = "no reads recruited to this gene",
 ) -> GenePhaseRouting:
     """Phased-routing decision (DESIGN.md S10.3): reads present, HP-tagged
-    reads in a single PS block, tagged fraction >= the floor. Shared by the
-    gene loop and the C4 check. `haplotypes_called` is filled in later."""
+    reads in one PS block, tagged fraction >= the floor. With several blocks,
+    the largest is used if it holds >= `min_dominant_ps_share` of the tagged
+    reads (HP labels are only comparable within a block); reads tagged in
+    the other blocks then count as untagged. Shared by the gene loop and the
+    C4 check. `haplotypes_called` is filled in later."""
     if not gene_reads:
         return GenePhaseRouting(
             gene=gene, routing="unphased_fallback", reason=no_reads_reason,
@@ -700,18 +712,26 @@ def _decide_phase_routing(
             n_reads_untagged=0, haplotypes_called=(),
         )
 
-    n_hp1 = n_hp2 = n_untagged = 0
     ps_values: set[int] = set()
+    tagged_by_ps: dict[int | None, int] = {}     # HP-tagged reads per PS block (None: no PS tag)
     for r in gene_reads:
         phase = phase_of(r)
-        if phase.hp == 1:
+        if phase.ps is not None:
+            ps_values.add(phase.ps)
+        if phase.hp in (1, 2):
+            tagged_by_ps[phase.ps] = tagged_by_ps.get(phase.ps, 0) + 1
+    ps_used = max(tagged_by_ps, key=lambda ps: (tagged_by_ps[ps], -(ps or 0))) if tagged_by_ps else None
+    dominant_share = tagged_by_ps[ps_used] / sum(tagged_by_ps.values()) if tagged_by_ps else 0.0
+
+    n_hp1 = n_hp2 = n_untagged = 0
+    for r in gene_reads:
+        phase = phase_of(r)
+        if phase.hp == 1 and phase.ps == ps_used:
             n_hp1 += 1
-        elif phase.hp == 2:
+        elif phase.hp == 2 and phase.ps == ps_used:
             n_hp2 += 1
         else:
             n_untagged += 1
-        if phase.ps is not None:
-            ps_values.add(phase.ps)
 
     if n_hp1 == 0 and n_hp2 == 0:
         return GenePhaseRouting(
@@ -722,11 +742,12 @@ def _decide_phase_routing(
             n_reads_hp1=n_hp1, n_reads_hp2=n_hp2, n_reads_untagged=n_untagged,
             haplotypes_called=(),
         )
-    if len(ps_values) > 1:
+    if len(tagged_by_ps) > 1 and dominant_share < min_dominant_ps_share:
         return GenePhaseRouting(
             gene=gene, routing="unphased_fallback",
-            reason=f"reads split across {len(ps_values)} distinct PS phase "
-                   f"blocks -- HP labels are not comparable across them (S10.3)",
+            reason=f"reads split across {len(tagged_by_ps)} distinct PS phase "
+                   f"blocks, the largest holding {dominant_share:.0%} of tagged reads "
+                   f"-- HP labels are not comparable across them (S10.3)",
             ps_values_seen=tuple(sorted(ps_values)),
             n_reads_hp1=n_hp1, n_reads_hp2=n_hp2, n_reads_untagged=n_untagged,
             haplotypes_called=(),
@@ -743,12 +764,14 @@ def _decide_phase_routing(
             n_reads_hp1=n_hp1, n_reads_hp2=n_hp2, n_reads_untagged=n_untagged,
             haplotypes_called=(),
         )
+    reason = ("single PS phase block, HP-tagged reads present" if len(tagged_by_ps) == 1 else
+              f"dominant PS block {ps_used} holds {dominant_share:.0%} of tagged reads "
+              f"({len(tagged_by_ps)} blocks); the other blocks' reads are ignored")
     return GenePhaseRouting(
-        gene=gene, routing="phased",
-        reason="single PS phase block, HP-tagged reads present",
+        gene=gene, routing="phased", reason=reason,
         ps_values_seen=tuple(sorted(ps_values)),
         n_reads_hp1=n_hp1, n_reads_hp2=n_hp2, n_reads_untagged=n_untagged,
-        haplotypes_called=(),
+        haplotypes_called=(), ps_used=ps_used,
     )
 
 
@@ -772,10 +795,11 @@ def _c4_calibrator_reads_for_haplotype(
         g_routing = routing.get(g)
         if g_routing is None or g_routing.routing != "phased":
             continue
-        if g_routing.ps_values_seen != c4_ps_values:
+        if (g_routing.ps_used,) != c4_ps_values:
             continue
         for r in reads_by_gene.get(g, []):
-            if phase_of(r).hp == hp_val and r.read_id not in seen_ids:
+            ph = phase_of(r)
+            if ph.hp == hp_val and ph.ps == g_routing.ps_used and r.read_id not in seen_ids:
                 seen_ids.add(r.read_id)
                 reads.append(r)
     return reads
@@ -814,6 +838,8 @@ def run_sample_phased(
     max_read_mismatch_rate: float = 0.06,
     stage1_n_best: int = 1,
     min_phased_tagged_fraction: float = 0.5,
+    min_dominant_ps_share: float = 0.8,
+    min_mean_qv: float = DEFAULT_MIN_MEAN_QV,
     n_threads: int = 4,
     minimap2_bin: str = "minimap2",
     samtools_bin: str = "samtools",
@@ -828,7 +854,10 @@ def run_sample_phased(
     Stage 3, Stage 4-5; `haplotype_index` is the HP value. Other genes keep
     the unphased calls. Every manifest gene gets a `GenePhaseRouting`.
 
-    A gene routes "phased" only if >= `min_phased_tagged_fraction` (0.5) of
+    A gene with tags in several PS blocks uses the largest if it holds >=
+    `min_dominant_ps_share` (0.8) of the tagged reads (DRB1 often has a few
+    reads in stray blocks); the rest count as untagged. A gene routes
+    "phased" only if >= `min_phased_tagged_fraction` (0.5) of
     its reads are HP-tagged (HLA-C had 11/72 tagged and mistyped). A
     haplotype with < `min_reads_per_haplotype` reads is a failure, not a
     call.
@@ -837,7 +866,8 @@ def run_sample_phased(
     unphased call. Any gene called on one HP keeps that cn=1 call only if
     its depth CN (`cn_round`) is 1 (hemizygous, one-haplotype CN-variable
     gene, tumour loss); at >= 2 it is tag dropout and falls back to the
-    unphased call.
+    unphased call. A call below `min_mean_qv` does not count as called
+    (calls.tsv omits it), e.g. HP2 of HG02026's HLA-A with 15 of 198 reads.
 
     C4 (S10.6): the same routing runs on the C4A/C4B read pool; per phased
     haplotype, form classifiers and total CN rerun on that haplotype's reads.
@@ -890,6 +920,7 @@ def run_sample_phased(
         gene_reads = reads_by_gene.get(gene, [])
         routing[gene] = _decide_phase_routing(
             gene, gene_reads, _phase_of, min_phased_tagged_fraction,
+            min_dominant_ps_share=min_dominant_ps_share,
         )
         if routing[gene].routing == "phased":
             phased_genes.add(gene)
@@ -916,7 +947,8 @@ def run_sample_phased(
         hp_matrix_by_val: dict[int, GeneAssignmentMatrix] = {}
         hp_calls: dict[int, TemplateCall] = {}
         for hp_val in (1, 2):
-            hp_reads = [r for r in gene_reads if _phase_of(r).hp == hp_val]
+            hp_reads = [r for r in gene_reads
+                        if _phase_of(r).hp == hp_val and _phase_of(r).ps == routing[gene].ps_used]
             if not hp_reads:
                 continue
             if len(hp_reads) < min_reads_per_haplotype:
@@ -1002,6 +1034,7 @@ def run_sample_phased(
         models_path=models_path, cds_catalogue_path=cds_catalogue_path,
     )
     haplotypes_called_by_gene: dict[str, list[int]] = {}
+    low_qv_by_gene: dict[str, list[str]] = {}
     for gene, hp_val, hap in pending_phased_haplotypes:
         key = f"{gene}#hp{hp_val}"
         if key in phased_typing_failures:
@@ -1022,7 +1055,10 @@ def run_sample_phased(
         )
         phased_consensus_records.append(hap)
         phased_novelty_by_key[(gene, hp_val)] = novelty_call
-        haplotypes_called_by_gene.setdefault(gene, []).append(hp_val)
+        if _mean_qv(hap) >= min_mean_qv:
+            haplotypes_called_by_gene.setdefault(gene, []).append(hp_val)
+        else:
+            low_qv_by_gene.setdefault(gene, []).append(f"HP{hp_val} QV {_mean_qv(hap):.1f}")
 
     # Finalise routing. A phased gene with no call on either HP falls back
     # to the unphased result. A gene called on one HP only is checked
@@ -1055,14 +1091,16 @@ def run_sample_phased(
                 )
                 continue
         reverted_genes.add(gene)
+        low_qv = low_qv_by_gene.get(gene)
+        below = f" ({', '.join(low_qv)} below mean QV {min_mean_qv:g})" if low_qv else ""
         if called:
             reason = (
-                f"only HP{called[0]} produced a phased call "
+                f"only HP{called[0]} produced a phased call{below} "
                 f"(HP1 reads={gene_routing.n_reads_hp1}, HP2 reads={gene_routing.n_reads_hp2}) "
                 f"but {why}; kept the unphased call"
             )
         else:
-            reason = "no haplotype produced a phased call; kept the unphased call"
+            reason = f"no haplotype produced a phased call{below}; kept the unphased call"
         routing[gene] = replace(
             gene_routing, routing="unphased_fallback", reason=reason, haplotypes_called=(),
         )
@@ -1100,6 +1138,7 @@ def run_sample_phased(
 
     c4_routing = _decide_phase_routing(
         C4_REPORTED_GENE, c4_reads, _phase_of, min_phased_tagged_fraction,
+        min_dominant_ps_share=min_dominant_ps_share,
         no_reads_reason="no reads recruited to C4A/C4B",
     )
     routing[C4_REPORTED_GENE] = c4_routing
@@ -1108,7 +1147,8 @@ def run_sample_phased(
         c4_calibrator_genes = calibrator_genes_for_c4(genes_yaml)
         c4_haplotypes_called: list[int] = []
         for hp_val in (1, 2):
-            hp_c4_reads = [r for r in c4_reads if _phase_of(r).hp == hp_val]
+            hp_c4_reads = [r for r in c4_reads
+                           if _phase_of(r).hp == hp_val and _phase_of(r).ps == c4_routing.ps_used]
             if not hp_c4_reads:
                 continue
             if len(hp_c4_reads) < min_reads_per_haplotype:
@@ -1131,7 +1171,7 @@ def run_sample_phased(
 
             # Per-haplotype C4 CN with a PS-matched calibrator panel.
             hp_calibrator_reads = _c4_calibrator_reads_for_haplotype(
-                hp_val, c4_routing.ps_values_seen, c4_calibrator_genes,
+                hp_val, (c4_routing.ps_used,), c4_calibrator_genes,
                 routing, reads_by_gene, _phase_of,
             )
             # Calibrator genes are already in Stage 1's matrices.

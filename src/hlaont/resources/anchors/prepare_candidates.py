@@ -5,8 +5,10 @@ write the commands (DESIGN.md S2a/S9).
 1. Target genes without ported anchors (all but A/B/C/DRB1/DQA1/DQB1):
    genomic pool sequences, clustered at TARGET_IDENTITY so divergent
    alleles still have a close anchor.
-2. Tier-4 decoys absent from the ported set: DRB2/DRB7 (one record each,
-   written straight through); DRB6/8/9 have none.
+   DRB2/6/7/8/9 are targets now, clustered from their assembly templates
+   (seed-search bundle) like any other target.
+2. Untyped tier-4 genes absent from the ported set get IPD singleton
+   decoys (none at present).
 
 The ported 136 anchors are not re-clustered. Run run_cdhit.sh on a compute
 node, not the login node.
@@ -162,9 +164,10 @@ def main(argv: list[str] | None = None) -> int:
         if line.startswith(">"):
             ported_genes.add(line[1:].split(" ", 1)[0].split("*")[0])
 
+    # Typed tier-4 genes are targets (clustered above), not decoys.
     tier4_genes = {g["gene"] for g in manifest if g.get("tier") == 4}
-    missing_decoys = sorted(tier4_genes - ported_genes)
-    print(f"[anchors] tier-4 genes with no ported decoy anchor: {missing_decoys}",
+    missing_decoys = sorted(tier4_genes - target_genes_v0 - ported_genes)
+    print(f"[anchors] untyped tier-4 genes with no ported decoy anchor: {missing_decoys}",
           file=sys.stderr)
 
     if missing_decoys:

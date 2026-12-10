@@ -18,11 +18,11 @@ from hlaont.stages.c4_form import C4AbCall, C4FormLengthCall, C4PerGeneCN
 from hlaont.stages.cn import GeneCN
 from hlaont.stages.genotype import load_allele_sequences
 from hlaont.stages.novelty import DEFAULT_POOL_META, NoveltyVariant, load_gtf_template_allele
-from hlaont.stages.pipeline import DEFAULT_POOL_FASTA, HaplotypeCallResult, SampleResult
+from hlaont.stages.pipeline import DEFAULT_MIN_MEAN_QV, DEFAULT_POOL_FASTA, HaplotypeCallResult, SampleResult
 
-# calls.tsv excludes haplotype calls below this mean QV (e.g. DRB4 at 4
-# reads, QV 5, 37 variants); qc.json still lists them. Provisional.
-DEFAULT_MIN_MEAN_QV = 30.0
+# calls.tsv excludes haplotype calls below DEFAULT_MIN_MEAN_QV (e.g. DRB4 at 4
+# reads, QV 5, 37 variants); qc.json still lists them. Shared with the
+# phased routing (pipeline.run_sample_phased), so the two agree.
 
 
 def _split_by_mean_qv(
@@ -270,6 +270,7 @@ def write_qc_json(
                 "routing": r.routing,
                 "reason": r.reason,
                 "ps_values_seen": list(r.ps_values_seen),
+                "ps_used": r.ps_used,
                 "n_reads_hp1": r.n_reads_hp1,
                 "n_reads_hp2": r.n_reads_hp2,
                 "n_reads_untagged": r.n_reads_untagged,
