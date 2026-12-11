@@ -210,3 +210,65 @@ def test_sieve_params_load_reads_optional_ceiling(tmp_path):
     assert SieveParams.load(p).max_mismatch_rate_by_gene == {}
     p.write_text(p.read_text() + "max_mismatch_rate_by_gene:\n  HLA-DRB2: 0.06\n")
     assert SieveParams.load(p).max_mismatch_rate_by_gene == {"HLA-DRB2": 0.06}
+
+
+# --- relative filter scope: per read segment vs read-wide (DRB1 next to a
+# pseudogene on one long read) ---------------------------------------------
+
+PSEUDO_SEQ = _random_seq(1500)
+
+
+def _mutate(seq: str, every: int) -> str:
+    """Substitute every `every`-th base (deterministic ~1/every divergence)."""
+    swap = {"A": "C", "C": "G", "G": "T", "T": "A"}
+    return "".join(swap[b] if i % every == every // 2 else b for i, b in enumerate(seq))
+
+
+def _write_two_target_anchors(tmp_path: Path, decoy_seq: str) -> tuple[Path, Path]:
+    fasta = tmp_path / "anchors2.fa.gz"
+    with gzip.open(fasta, "wt") as fh:
+        fh.write(f">TESTGENE-A*01:01\n{TARGET_SEQ}\n")
+        fh.write(f">TESTGENE-P*01:01\n{PSEUDO_SEQ}\n")
+        fh.write(f">TESTGENE-B*01:01\n{decoy_seq}\n")
+    meta = tmp_path / "anchors2.meta.tsv.gz"
+    with gzip.open(meta, "wt") as fh:
+        fh.write("gene\tallele\trole\tsource\tcluster_size\tlength\n")
+        fh.write(f"TESTGENE-A\tTESTGENE-A*01:01\ttarget\ttest\t1\t{len(TARGET_SEQ)}\n")
+        fh.write(f"TESTGENE-P\tTESTGENE-P*01:01\ttarget\ttest\t1\t{len(PSEUDO_SEQ)}\n")
+        fh.write(f"TESTGENE-B\tTESTGENE-B*01:01\tdecoy\ttest\t1\t{len(decoy_seq)}\n")
+    return fasta, meta
+
+
+def test_segment_scope_keeps_both_genes_on_one_long_read(tmp_path):
+    # Perfect pseudogene segment, spacer, then the target gene at ~3%
+    # divergence: read-wide best 0.0 sets a 0.0 bar the target can't clear.
+    fasta, meta = _write_two_target_anchors(tmp_path, DECOY_SEQ)
+    read_seq = PSEUDO_SEQ + _random_seq(2000) + _mutate(TARGET_SEQ, 33)
+    fq = _write_fastq(tmp_path, {"r1": read_seq})
+
+    seg = list(sieve_fastq(fq, anchors_path=fasta, anchors_meta_path=meta,
+                           params=_params(tmp_path, relative_filter_scope="segment")))
+    whole = list(sieve_fastq(fq, anchors_path=fasta, anchors_meta_path=meta,
+                             params=_params(tmp_path, relative_filter_scope="read")))
+
+    assert {h.gene for h in seg[0].hits} == {"TESTGENE-P", "TESTGENE-A"}
+    assert {h.gene for h in whole[0].hits} == {"TESTGENE-P"}
+
+
+def test_segment_scope_still_lets_an_overlapping_decoy_win(tmp_path):
+    # The decoy is the target at ~3% divergence and the read IS the decoy:
+    # on that segment the decoy (0.0) beats the target, so it is dropped.
+    decoy = _mutate(TARGET_SEQ, 33)
+    fasta, meta = _write_two_target_anchors(tmp_path, decoy)
+    fq = _write_fastq(tmp_path, {"r1": decoy})
+
+    stats = SieveStats()
+    reads = list(sieve_fastq(fq, anchors_path=fasta, anchors_meta_path=meta,
+                             params=_params(tmp_path, relative_filter_scope="segment"), stats=stats))
+
+    assert reads == []
+    assert stats.n_dropped_decoy_or_score_filter == 1
+
+
+def test_default_relative_filter_scope_is_segment():
+    assert SieveParams.load().relative_filter_scope == "segment"

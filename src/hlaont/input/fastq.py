@@ -49,6 +49,16 @@ class SieveParams:
     # gene -> absolute mismatch-rate ceiling for that gene's anchor hits
     # (empty = no ceiling; see stage0_fastq_sieve.yaml).
     max_mismatch_rate_by_gene: dict[str, float] = field(default_factory=dict)
+    # "segment" (default): the multiplier is applied against the best hit on
+    # the same stretch of the read. "read": against the read-wide best
+    # (FuFiHLA's original rule; kept for ablation).
+    relative_filter_scope: str = "segment"
+
+    def __post_init__(self) -> None:
+        if self.relative_filter_scope not in ("segment", "read"):
+            raise ValueError(
+                f"relative_filter_scope must be 'segment' or 'read', got {self.relative_filter_scope!r}"
+            )
 
     @classmethod
     def load(cls, path: Path = DEFAULT_PARAMS) -> "SieveParams":
@@ -60,7 +70,22 @@ class SieveParams:
             max_mismatch_rate_by_gene={
                 str(g): float(v) for g, v in (d.get("max_mismatch_rate_by_gene") or {}).items()
             },
+            relative_filter_scope=str(d.get("relative_filter_scope", "segment")),
         )
+
+
+# Two anchor hits are on the same stretch of a read if their query intervals
+# overlap by at least this fraction of the shorter one (minimap2's own
+# secondary-vs-supplementary mask level).
+_SAME_SEGMENT_OVERLAP = 0.5
+
+
+def _query_overlap_fraction(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> float:
+    """Overlap of two hits' query intervals (`(r_st, r_en, q_st, q_en)`) as a
+    fraction of the shorter one; a hit always overlaps itself fully."""
+    lo, hi = max(a[2], b[2]), min(a[3], b[3])
+    shorter = min(a[3] - a[2], b[3] - b[2])
+    return max(0, hi - lo) / shorter if shorter > 0 else 0.0
 
 
 @dataclass(frozen=True)
@@ -202,16 +227,30 @@ def sieve_fastq(
                 stats.n_dropped_no_qualifying_alignment += 1
                 continue
 
-            # Drop reads with no target hit within the multiplier of their
-            # best (lowest) mismatch rate over all anchors, decoys included.
-            best_score = min(q[3] for q in qualifying)
-            threshold = params.mismatch_rate_multiplier * best_score
+            # Keep target hits within the multiplier of the best (lowest)
+            # mismatch rate, decoys included. scope "read": one best over the
+            # whole read (FuFiHLA). scope "segment": the best among hits on
+            # the same stretch of the read, so a long read spanning a
+            # pseudogene and DRB1 keeps both -- with one read-wide best, a
+            # near-perfect DRB2/DRB7 segment set a ~2% bar the DRB1 segment
+            # (2-5% from its nearest anchor) could not clear.
+            if params.relative_filter_scope == "read":
+                read_best = min(q[3] for q in qualifying)
+                thresholds = [params.mismatch_rate_multiplier * read_best] * len(qualifying)
+            else:
+                thresholds = [
+                    params.mismatch_rate_multiplier * min(
+                        q[3] for q in qualifying
+                        if _query_overlap_fraction(q[5], h[5]) >= _SAME_SEGMENT_OVERLAP
+                    )
+                    for h in qualifying
+                ]
             target_hits = tuple(
                 AnchorHit(
                     gene=gene, allele=allele, coverage=coverage, mismatch_rate=score,
                     ref_start=pos[0], ref_end=pos[1], query_start=pos[2], query_end=pos[3],
                 )
-                for gene, role, allele, score, coverage, pos in qualifying
+                for (gene, role, allele, score, coverage, pos), threshold in zip(qualifying, thresholds)
                 if role == "target" and score <= threshold
             )
 

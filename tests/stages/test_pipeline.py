@@ -1298,6 +1298,7 @@ def _fake_routing(gene: str, routing: str, ps_values_seen: tuple[int, ...]) -> "
     return pipeline.GenePhaseRouting(
         gene=gene, routing=routing, reason="test", ps_values_seen=ps_values_seen,
         n_reads_hp1=0, n_reads_hp2=0, n_reads_untagged=0, haplotypes_called=(),
+        ps_used=ps_values_seen[0] if routing == "phased" and ps_values_seen else None,
     )
 
 

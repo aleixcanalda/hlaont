@@ -92,8 +92,10 @@ from hlaont.stages.consensus import (
 from hlaont.stages.genotype import (
     OntR10Config,
     TemplateCall,
+    candidate_alleles,
     load_allele_sequences,
     load_ont_r10_config,
+    narrow_candidates_by_mismatch_rate,
     select_template_set_ont_r10,
 )
 from hlaont.stages.hla_typing import TypingCall, TypingParams, type_haplotypes_batch
@@ -936,10 +938,13 @@ def run_sample_phased(
     phase_tags = load_read_phase_tags(mini_bam_path)
     manifest = load_gene_manifest(genes_yaml)
 
+    # One entry per (gene, read): a read with several anchor hits to a gene
+    # was listed once per hit, inflating routing counts (HG00171 HLA-A: 118
+    # "reads" from 31) and duplicating it in the per-HP read lists.
     reads_by_gene: dict[str, list[CandidateRead]] = {}
     for r in reads:
-        for hit in r.hits:
-            reads_by_gene.setdefault(hit.gene, []).append(r)
+        for gene in dict.fromkeys(hit.gene for hit in r.hits):
+            reads_by_gene.setdefault(gene, []).append(r)
 
     def _phase_of(read: CandidateRead) -> ReadPhase:
         return phase_tags.get(read.read_id, ReadPhase(hp=None, ps=None))
@@ -967,7 +972,7 @@ def run_sample_phased(
     phased_failures: list[GeneFailure] = []
     # Stage 2-3 per phased gene; Stage 4-5 batched afterward, then routing
     # is finalised.
-    pending_phased_haplotypes: list[tuple[str, int, HaplotypeConsensus]] = []
+    pending_phased_haplotypes: list[tuple[str, int, HaplotypeConsensus, tuple[str, ...]]] = []
 
     for gene in sorted(phased_genes):
         if progress:
@@ -976,6 +981,13 @@ def run_sample_phased(
         hp_reads_by_val: dict[int, Sequence[CandidateRead]] = {}
         hp_matrix_by_val: dict[int, GeneAssignmentMatrix] = {}
         hp_calls: dict[int, TemplateCall] = {}
+        # Candidates from every read of the gene (tagged or not), as in the
+        # unphased run; each HP then scores them with its own reads only.
+        gene_matrix = matrices.get(gene)
+        gene_candidates = (
+            narrow_candidates_by_mismatch_rate(gene_matrix, candidate_alleles(gene_matrix))
+            if gene_matrix is not None else None
+        )
         for hp_val in (1, 2):
             hp_reads = [r for r in gene_reads
                         if _phase_of(r).hp == hp_val and _phase_of(r).ps == routing[gene].ps_used]
@@ -990,10 +1002,9 @@ def run_sample_phased(
                 ))
                 continue
             # Row-subset Stage 1's matrix (equivalent to rebuilding it).
-            full_matrix = matrices.get(gene)
             matrix = (
-                subset_matrix_by_read_ids(full_matrix, {r.read_id for r in hp_reads})
-                if full_matrix is not None else None
+                subset_matrix_by_read_ids(gene_matrix, {r.read_id for r in hp_reads})
+                if gene_matrix is not None else None
             )
             if matrix is None:
                 phased_failures.append(GeneFailure(
@@ -1006,6 +1017,7 @@ def run_sample_phased(
                 call = select_template_set_ont_r10(
                     matrix, hp_reads, cn=1, pool_fasta=pool_fasta,
                     config=ont_config, n_threads=n_threads, minimap2_bin=minimap2_bin,
+                    candidates=gene_candidates,
                 )
             except ValueError as e:
                 phased_failures.append(GeneFailure(
@@ -1051,21 +1063,29 @@ def run_sample_phased(
             continue
 
         for hp_val, hap in haps_by_hp.items():
-            pending_phased_haplotypes.append((gene, hp_val, hap))
+            pending_phased_haplotypes.append((gene, hp_val, hap, hp_calls[hp_val].candidates))
 
-    # Batched Stage 4-5 typing for phased haplotypes.
+    # Batched Stage 4-5 typing for phased haplotypes. Same inputs as the
+    # unphased path: Stage 2 candidates (dense realign against minimap2's
+    # length bias) and the real reads (field-4 tie-break among siblings).
+    # Without them a sibling tie fell to the first record, e.g.
+    # DQA2*01:01:01:03 for *01:01:01:04, then called novel:intronic.
     if progress:
         progress(f"Phased Stage 4-5: typing {len(pending_phased_haplotypes)} haplotype call(s)")
     phased_typing_calls, phased_typing_failures = type_haplotypes_batch(
-        [(f"{gene}#hp{hp_val}", hap) for gene, hp_val, hap in pending_phased_haplotypes],
+        [(f"{gene}#hp{hp_val}", hap) for gene, hp_val, hap, _cands in pending_phased_haplotypes],
         pool_fasta=pool_fasta, pool_meta=pool_meta,
         config=ont_config, params=typing_params,
         n_threads=n_threads, minimap2_bin=minimap2_bin,
+        extra_candidates_by_key={
+            f"{gene}#hp{hp_val}": cands for gene, hp_val, _hap, cands in pending_phased_haplotypes
+        },
+        reads=reads,
         models_path=models_path, cds_catalogue_path=cds_catalogue_path,
     )
     haplotypes_called_by_gene: dict[str, list[int]] = {}
     low_qv_by_gene: dict[str, list[str]] = {}
-    for gene, hp_val, hap in pending_phased_haplotypes:
+    for gene, hp_val, hap, _cands in pending_phased_haplotypes:
         key = f"{gene}#hp{hp_val}"
         if key in phased_typing_failures:
             phased_failures.append(GeneFailure(key, f"phased typing/novelty failed: {phased_typing_failures[key]}"))

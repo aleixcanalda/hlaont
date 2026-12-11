@@ -486,6 +486,7 @@ def select_template_set_ont_r10(
     minimap2_bin: str = "minimap2",
     min_reads_per_haplotype: int = _ONT_MIN_READS_PER_HAPLOTYPE,
     min_haplotype_read_ratio: float = _ONT_MIN_HAPLOTYPE_READ_RATIO,
+    candidates: tuple[str, ...] | None = None,
 ) -> TemplateCall:
     """Stage 2 entry point for ONT R10 (invariant 1).
 
@@ -494,10 +495,17 @@ def select_template_set_ont_r10(
     is too sparse to pick among near-identical names), scores with the
     context model and runs select_template_set() with the pre-search
     read-count floor. `n_threads` parallelises realignment and the combo
-    search."""
+    search.
+
+    `candidates`: use this set instead of narrowing from `matrix`. The
+    phased path scores one haplotype's reads but takes candidates from the
+    whole gene's matrix: with n_best=1 a handful of reads' single best hits
+    can all land on siblings and miss the true allele (HG00171 HLA-A HP2,
+    5 reads: no *02:01:01:01 among its 10 candidates)."""
     if config is None:
         config = load_ont_r10_config()
-    candidates = narrow_candidates_by_mismatch_rate(matrix, candidate_alleles(matrix))
+    if candidates is None:
+        candidates = narrow_candidates_by_mismatch_rate(matrix, candidate_alleles(matrix))
     read_id_set = set(matrix.read_ids)
     candidate_reads = [r for r in reads if r.read_id in read_id_set]
     allele_sequences = load_allele_sequences(pool_fasta, candidates)

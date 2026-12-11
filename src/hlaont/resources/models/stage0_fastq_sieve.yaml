@@ -32,6 +32,14 @@ anchor_edge_distance_bp: 200
 # entirely -- this is what makes the decoy anchors do their job.
 mismatch_rate_multiplier: 10.0
 
+# What "the read's best" means for the multiplier above. "segment": the
+# best among hits overlapping the same stretch of the read (>= 50% of the
+# shorter query interval), so one long read can count for two genes on
+# separate segments (DRB1 next to DRB2/DRB7: a near-perfect pseudogene
+# segment otherwise sets a bar the DRB1 segment cannot clear). Decoys still
+# compete wherever they overlap. "read": FuFiHLA's read-wide best.
+relative_filter_scope: segment
+
 # Per-gene absolute ceiling on a target hit's mismatch rate (NM / aligned
 # anchor bp); a hit above it does not qualify. For genes whose anchors share
 # long ~85% homology with loci no anchor covers, where the multiplier above
