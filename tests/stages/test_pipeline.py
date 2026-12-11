@@ -947,6 +947,79 @@ def test_run_sample_phased_splits_cleanly_phased_gene_by_real_haplotype(tmp_path
     assert len(result.novelty_calls) == 4
 
 
+def test_hp_allele_concordance_orientation_and_counts():
+    """Concordance takes the better allele->HP orientation; HG01682-like
+    tags (both alleles mostly HP2) score low, HG00097-like high."""
+    pair = ("A", "B")
+    clean_hp = {f"a{i}": 1 for i in range(10)} | {f"b{i}": 2 for i in range(10)}
+    clean_allele = {f"a{i}": "A" for i in range(10)} | {f"b{i}": "B" for i in range(10)}
+    conc, counts = pipeline._hp_allele_concordance(clean_hp, clean_allele, pair)
+    assert conc == 1.0
+    assert counts[(1, "A")] == 10 and counts[(2, "B")] == 10
+
+    # Swapped orientation is just as concordant.
+    swapped = {k: 3 - v for k, v in clean_hp.items()}
+    assert pipeline._hp_allele_concordance(swapped, clean_allele, pair)[0] == 1.0
+
+    # HG01682 shape: A 6 on HP1 / 26 on HP2, B 2 / 18.
+    hp = {f"a{i}": (1 if i < 6 else 2) for i in range(32)} | {f"b{i}": (1 if i < 2 else 2) for i in range(20)}
+    allele = {f"a{i}": "A" for i in range(32)} | {f"b{i}": "B" for i in range(20)}
+    conc, _ = pipeline._hp_allele_concordance(hp, allele, pair)
+    assert conc == pytest.approx(28 / 52)
+
+    # Untagged reads and reads without an allele are not informative.
+    assert pipeline._hp_allele_concordance({"x": 1}, {}, pair)[0] is None
+
+
+def test_run_sample_phased_falls_back_when_hp_tags_disagree_with_alleles(tmp_path):
+    """One PS block, every read tagged, but HP labels unrelated to the
+    allele each read carries (the HG01682 DRB1 shape): the HP split cannot
+    be trusted, so the gene keeps its unphased two-allele call."""
+    rng = random.Random(321)
+    allele_a = _random_seq(700, rng)
+    allele_b = _mutate(allele_a, 8, random.Random(4))
+
+    pool_fasta, pool_meta, models_path, cds_catalogue = _write_pool(tmp_path, {
+        "GENE1*01:01:01:01": ("GENE1", allele_a),
+        "GENE1*01:02:01:01": ("GENE1", allele_b),
+    })
+    anchors_path, anchors_meta_path = _write_anchors(tmp_path, {
+        "GENE1-anchor": ("GENE1", allele_a),
+    })
+    genes_yaml_path = tmp_path / "genes.yaml"
+    genes_yaml_path.write_text(yaml.safe_dump({
+        "manifest_version": 1,
+        "genes": [
+            {"gene": "GENE1", "class": "I", "tier": 1, "calibrator": False,
+             "typing_module": "template_polish"},
+        ],
+    }))
+
+    reads = [(f"a{i}", allele_a) for i in range(10)] + [(f"b{i}", allele_b) for i in range(10)]
+    fastq_path = _write_fastq(tmp_path, reads)
+    # Half of each allele's reads on each HP.
+    phase_tags = {f"a{i}": (1 + i % 2, 100) for i in range(10)}
+    phase_tags.update({f"b{i}": (1 + i % 2, 100) for i in range(10)})
+    mini_bam_path = _write_mini_bam_with_phase_tags(tmp_path, phase_tags)
+
+    result = run_sample_phased(
+        "sample1", fastq_path, mini_bam_path,
+        pool_fasta=pool_fasta, pool_meta=pool_meta, models_path=models_path,
+        cds_catalogue_path=cds_catalogue, genes_yaml=genes_yaml_path,
+        c4_pool_fasta=TINY_C4_FASTA, c4_pool_meta=TINY_C4_META, control_depth=_TEST_CONTROL_DEPTH, compute_c4_chr17_control=False,
+        anchors_path=anchors_path, anchors_meta_path=anchors_meta_path,
+        n_threads=2,
+    )
+
+    routing = result.phasing_routing["GENE1"]
+    assert routing.routing == "unphased_fallback"
+    assert "HP tags disagree" in routing.reason
+    assert routing.haplotypes_called == ()
+    calls = [hc for hc in result.haplotype_calls if hc.gene == "GENE1"]
+    assert {c.called_allele for c in calls} == {"GENE1*01:01:01:01", "GENE1*01:02:01:01"}
+    assert {c.haplotype_index for c in calls} == {0, 1}
+
+
 def test_run_sample_phased_conflicting_ps_blocks_falls_back(tmp_path):
     """A gene whose recruited reads span two distinct PS values cannot be
     cleanly split by HP (DESIGN.md S10.3) -- must fall back, not guess."""

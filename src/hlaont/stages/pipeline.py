@@ -850,6 +850,57 @@ def _decide_phase_routing(
     )
 
 
+# HP-vs-allele concordance check (run_sample_phased). A phased gene keeps its
+# HP split only if its tagged reads, each assigned to the better-matching of
+# the unphased call's two alleles, sit on the HPs in one consistent
+# orientation in >= this fraction. 1000G R10 (truth 2018): HG00097 DRB1
+# (DR51, the reference haplotype) 0.91; HG01682 0.54 (03:01 and 11:01 reads
+# both mostly HP2 -- phasing over DRB1 broken by DRB3 reads piled onto it);
+# HG02141 0.70 (17 DRB1*09:01 reads mapped at GRCh38 DRB5 carried that
+# locus's HP2 tag). Provisional (invariant 11).
+_MIN_HP_ALLELE_CONCORDANCE = 0.8
+# A read informs the check only if one allele beats the other by this much
+# mismatch rate; near-identical alleles (DRB1*04:01/04:04) leave most reads
+# tied and the check skipped, which is where phasing is needed most.
+_HP_ALLELE_TIE_MARGIN = 0.002
+# Fewer informative tagged reads than this: no evidence, check skipped.
+_MIN_HP_ALLELE_INFORMATIVE_READS = 6
+
+
+def _best_allele_per_read(matrix: GeneAssignmentMatrix, margin: float) -> dict[str, str]:
+    """read_id -> the allele with the lowest mismatch rate, for reads where
+    it beats the runner-up by >= `margin` (ties and unaligned reads left out)."""
+    rates = matrix.mismatch_rate()
+    out: dict[str, str] = {}
+    if len(matrix.allele_ids) < 2:
+        return out
+    for i, read_id in enumerate(matrix.read_ids):
+        order = sorted(range(len(matrix.allele_ids)), key=lambda j: (rates[i, j], matrix.allele_ids[j]))
+        best, second = order[0], order[1]
+        if rates[i, best] >= 1.0 or rates[i, second] - rates[i, best] < margin:
+            continue
+        out[read_id] = matrix.allele_ids[best]
+    return out
+
+
+def _hp_allele_concordance(
+    read_hp: dict[str, int], read_allele: dict[str, str], alleles: tuple[str, str],
+) -> tuple[float | None, dict[tuple[int, str], int]]:
+    """Fraction of informative reads (HP 1/2 and an allele) agreeing with
+    the better of the two allele->HP orientations, and the HP x allele
+    counts. None when no read is informative."""
+    a, b = alleles
+    counts = {(hp, al): 0 for hp in (1, 2) for al in (a, b)}
+    for read_id, allele in read_allele.items():
+        hp = read_hp.get(read_id)
+        if hp in (1, 2) and allele in (a, b):
+            counts[(hp, allele)] += 1
+    straight = counts[(1, a)] + counts[(2, b)]
+    swapped = counts[(1, b)] + counts[(2, a)]
+    total = straight + swapped
+    return (max(straight, swapped) / total if total else None), counts
+
+
 def _c4_calibrator_reads_for_haplotype(
     hp_val: int,
     c4_ps_values: tuple[int, ...],
@@ -914,6 +965,7 @@ def run_sample_phased(
     stage1_n_best: int = 1,
     min_phased_tagged_fraction: float = 0.5,
     min_dominant_ps_share: float = 0.8,
+    min_hp_allele_concordance: float = _MIN_HP_ALLELE_CONCORDANCE,
     min_mean_qv: float = DEFAULT_MIN_MEAN_QV,
     n_threads: int = 4,
     minimap2_bin: str = "minimap2",
@@ -936,6 +988,15 @@ def run_sample_phased(
     its reads are HP-tagged (HLA-C had 11/72 tagged and mistyped). A
     haplotype with < `min_reads_per_haplotype` reads is a failure, not a
     call.
+
+    HP tags are then checked against the reads themselves: when the
+    unphased call has two distinct alleles, the gene's tagged reads are
+    realigned to both, and if fewer than `min_hp_allele_concordance` (0.8)
+    of the informative ones sit on the HPs in one consistent allele->HP
+    orientation, the gene falls back. Catches tags that are wrong for the
+    gene rather than missing: reads of a haplotype the reference lacks
+    (DR52/DR53 DRB3, DRB1 mapped at GRCh38's DRB5) distort phasing over DRB1
+    or carry another locus's HP.
 
     After typing, a phased gene with no call on either HP falls back to the
     unphased call. Any gene called on one HP keeps that cn=1 call only if
@@ -1002,6 +1063,51 @@ def run_sample_phased(
         )
         if routing[gene].routing == "phased":
             phased_genes.add(gene)
+
+    # HP-vs-allele concordance: genes whose unphased call has two distinct
+    # alleles must have their tagged reads split by allele along HP.
+    unphased_alleles: dict[str, tuple[str, str]] = {}
+    for gene in sorted(phased_genes):
+        distinct = sorted({c.called_allele for c in unphased.haplotype_calls if c.gene == gene})
+        if len(distinct) == 2:
+            unphased_alleles[gene] = (distinct[0], distinct[1])
+    allele_seqs = load_allele_sequences(
+        pool_fasta, sorted({a for pair in unphased_alleles.values() for a in pair}),
+    ) if unphased_alleles else {}
+    for gene, pair in unphased_alleles.items():
+        if not all(a in allele_seqs for a in pair):
+            continue
+        ps_used = routing[gene].ps_used
+        tagged = [r for r in reads_by_gene[gene]
+                  if _phase_of(r).hp in (1, 2) and _phase_of(r).ps == ps_used]
+        if not tagged:
+            continue
+        try:
+            realigned = realign_to_candidates(
+                gene, tagged, {a: allele_seqs[a] for a in pair},
+                n_threads=n_threads, minimap2_bin=minimap2_bin,
+            )
+        except ValueError:
+            continue
+        read_allele = _best_allele_per_read(realigned, _HP_ALLELE_TIE_MARGIN)
+        read_hp = {r.read_id: hp for r in tagged if (hp := _phase_of(r).hp) is not None}
+        concordance, counts = _hp_allele_concordance(read_hp, read_allele, pair)
+        n_informative = sum(counts.values())
+        if concordance is None or n_informative < _MIN_HP_ALLELE_INFORMATIVE_READS:
+            continue
+        if concordance < min_hp_allele_concordance:
+            a, b = pair
+            routing[gene] = replace(
+                routing[gene], routing="unphased_fallback", ps_used=None,
+                reason=(
+                    f"HP tags disagree with the reads' alleles: {concordance:.0%} of "
+                    f"{n_informative} informative tagged reads fit one allele->HP "
+                    f"orientation (< {min_hp_allele_concordance:.0%}); "
+                    f"{a} HP1={counts[(1, a)]} HP2={counts[(2, a)]}, "
+                    f"{b} HP1={counts[(1, b)]} HP2={counts[(2, b)]}; kept the unphased call"
+                ),
+            )
+            phased_genes.discard(gene)
 
     if progress:
         progress(
