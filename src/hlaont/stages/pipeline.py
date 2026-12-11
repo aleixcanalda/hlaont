@@ -1292,6 +1292,17 @@ def run_sample_phased(
             else:
                 keep = manifest[gene].cn_model != "diploid_typical"
                 why = "no depth CN estimate"
+            # A diploid_typical gene the unphased path typed as two distinct
+            # alleles (e.g. allelic-balance rescue at depth CN 0.75-1.25,
+            # HG002 DRB1 1.10) is not one copy, whatever the depth says:
+            # the missing HP is tag dropout.
+            if keep and manifest[gene].cn_model in (None, "diploid_typical") and gene in unphased_alleles:
+                keep = False
+                why = (
+                    f"the unphased call has two distinct alleles "
+                    f"({', '.join(unphased_alleles[gene])}) despite depth CN"
+                    + (f" {cn_estimate:.2f}" if cn_estimate is not None else " unknown")
+                )
             if keep:
                 routing[gene] = replace(
                     gene_routing, haplotypes_called=called,

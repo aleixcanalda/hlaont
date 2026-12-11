@@ -1168,9 +1168,10 @@ def test_run_sample_phased_thin_haplotype_skipped_not_called(tmp_path):
     assert any(f.gene == "GENE1#hp2" and "too little evidence" in f.reason for f in result.failures)
 
 
-def _run_one_sided_diploid_gene(tmp_path, n_gene_reads, cn_model="diploid_typical"):
-    """GENE1 (`cn_model`), homozygous, every read tagged HP2. With control
-    depth 20, depth CN = 2 * n_gene_reads / 20."""
+def _run_one_sided_diploid_gene(tmp_path, n_gene_reads, cn_model="diploid_typical", n_untagged_b=0):
+    """GENE1 (`cn_model`), every allele-A read tagged HP2; `n_untagged_b`
+    untagged allele-B reads make it heterozygous. With control depth 20,
+    depth CN = 2 * (n_gene_reads + n_untagged_b) / 20."""
     rng = random.Random(77)
     allele_a = _random_seq(700, rng)
     allele_b = _mutate(allele_a, 5, random.Random(78))
@@ -1200,6 +1201,7 @@ def _run_one_sided_diploid_gene(tmp_path, n_gene_reads, cn_model="diploid_typica
 
     reads = (
         [(f"a{i}", allele_a) for i in range(n_gene_reads)]
+        + [(f"b{i}", allele_b) for i in range(n_untagged_b)]
         + [(f"ca{i}", calib_a) for i in range(10)]
         + [(f"cb{i}", calib_b) for i in range(10)]
     )
@@ -1254,6 +1256,20 @@ def test_run_sample_phased_one_sided_diploid_gene_with_one_copy_depth_keeps_tagg
     assert gene1_calls[0].haplotype_index == 2
     assert gene1_calls[0].cn == 1
     assert gene1_calls[0].called_allele == "GENE1*01:01:01:01"
+
+
+def test_run_sample_phased_one_sided_diploid_gene_with_two_unphased_alleles_falls_back(tmp_path):
+    """Depth CN 1.2 (rounds to 1) but the unphased path types two balanced
+    alleles (allelic-balance rescue, HG002 DRB1 shape) and only HP2 is
+    tagged: tag dropout, not one copy -- keep the unphased two-allele call."""
+    result = _run_one_sided_diploid_gene(tmp_path, n_gene_reads=6, n_untagged_b=6)
+
+    assert result.gene_cn["GENE1"].cn_estimate == pytest.approx(1.2)
+    routing = result.phasing_routing["GENE1"]
+    assert routing.routing == "unphased_fallback"
+    assert "two distinct alleles" in routing.reason
+    gene1_calls = [c for c in result.haplotype_calls if c.gene == "GENE1"]
+    assert {c.called_allele for c in gene1_calls} == {"GENE1*01:01:01:01", "GENE1*01:02:01:01"}
 
 
 def test_run_sample_phased_one_sided_variable_gene_with_two_copy_depth_falls_back(tmp_path):
