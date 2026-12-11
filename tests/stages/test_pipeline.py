@@ -1655,3 +1655,44 @@ def _entry(cn_model):
 ])
 def test_hp_evidence_override_only_for_ambiguous_cn_variable_genes(cn_model, cn, hp, expected):
     assert pipeline._hp_evidence_overrides_ambiguous_cn(_entry(cn_model), cn, _routing(*hp), 1) is expected
+
+
+# ---------------------------------------------------------------------------
+# allelic-balance rescue (diploid_typical gene, depth CN rounds to 1)
+# ---------------------------------------------------------------------------
+
+def _balance_entry(cn_model):
+    from types import SimpleNamespace
+    return SimpleNamespace(cn_model=cn_model)
+
+
+def _balance_call_and_haps(alleles, counts):
+    from types import SimpleNamespace
+    call = SimpleNamespace(cn=2, alleles=tuple(alleles))
+    haps = [SimpleNamespace(n_reads_assigned=n) for n in counts]
+    return call, haps
+
+
+def test_balance_rescue_eligible_only_for_diploid_typical_cn1_above_floor():
+    assert pipeline._balance_rescue_eligible(_balance_entry("diploid_typical"), 1, 1.10)
+    assert pipeline._balance_rescue_eligible(_balance_entry(None), 1, 1.10)
+    assert not pipeline._balance_rescue_eligible(_balance_entry("variable_0_2"), 1, 1.10)
+    assert not pipeline._balance_rescue_eligible(_balance_entry("diploid_typical"), 2, 1.60)
+    assert not pipeline._balance_rescue_eligible(_balance_entry("diploid_typical"), 1, 0.60)
+
+
+def test_balance_supports_two_alleles_hg002_drb1_split():
+    call, haps = _balance_call_and_haps(["DRB1*04:04:01:14", "DRB1*10:01:01:01"], [15, 14])
+    assert pipeline._balance_supports_two_alleles(call, haps)
+
+
+def test_balance_rejects_collapsed_unbalanced_or_sparse():
+    call, haps = _balance_call_and_haps(["A*01", "A*01"], [15, 14])
+    assert not pipeline._balance_supports_two_alleles(call, haps)  # same template
+    call, haps = _balance_call_and_haps(["A*01", "A*02"], [30, 6])
+    assert not pipeline._balance_supports_two_alleles(call, haps)  # ratio 0.2
+    call, haps = _balance_call_and_haps(["A*01", "A*02"], [6, 4])
+    assert not pipeline._balance_supports_two_alleles(call, haps)  # minor < 5 reads
+    call, haps = _balance_call_and_haps(["A*01"], [29])
+    call.cn = 1
+    assert not pipeline._balance_supports_two_alleles(call, haps)  # one haplotype

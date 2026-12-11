@@ -208,6 +208,38 @@ def _raw_cn_int_for_gene(
     return min(int(cn_round(cn_estimate)), max_cn)
 
 
+# Allelic-balance rescue (diploid_typical genes whose depth CN rounds to 1):
+# also run Stage 2 at cn=2 and keep it when the reads split evenly between
+# two distinct alleles. A real one-copy gene shows one allele, so depth alone
+# no longer decides. HG002 HLA-DRB1: depth CN 1.10 (genuinely low coverage
+# over DRB1 in that dataset, both haplotypes ~half depth), reads 15 *04:02 /
+# 14 *10:01, so *04:02 was dropped. Stricter than the post-consensus
+# collapse gates (3 reads, ratio 0.1). Provisional.
+_BALANCE_RESCUE_MIN_CN_ESTIMATE = 0.75
+_BALANCE_RESCUE_MIN_READS_PER_HAPLOTYPE = 5
+_BALANCE_RESCUE_MIN_READ_RATIO = 0.33
+
+
+def _balance_rescue_eligible(entry: GeneManifestEntry, cn_int: int, cn_estimate: float) -> bool:
+    return (
+        entry.cn_model in (None, "diploid_typical")
+        and cn_int == 1
+        and cn_estimate > _BALANCE_RESCUE_MIN_CN_ESTIMATE
+    )
+
+
+def _balance_supports_two_alleles(call: TemplateCall, haps: Sequence[HaplotypeConsensus]) -> bool:
+    """A cn=2 call that survived the LRT / per-haplotype collapse gates with
+    two distinct templates and a balanced, well-supported read split."""
+    if call.cn != 2 or len(haps) != 2 or len(set(call.alleles)) != 2:
+        return False
+    counts = sorted(h.n_reads_assigned for h in haps)
+    return (
+        counts[0] >= _BALANCE_RESCUE_MIN_READS_PER_HAPLOTYPE
+        and counts[0] / counts[1] >= _BALANCE_RESCUE_MIN_READ_RATIO
+    )
+
+
 # Single-haplotype phased call vs an ambiguous depth CN (finalise routing):
 # for CN-variable genes (cn_model != diploid_typical), keep the one-HP call
 # when depth CN < _HP_OVERRIDE_CN_HIGH and the other HP holds <=
@@ -583,8 +615,19 @@ def _run_sample_core(
             return call, haps
 
         try:
-            call, haps = select_and_build(matrix)
-            weak = [h for h in haps if _mean_qv(h) < requalify_mean_qv]
+            call = None
+            if _balance_rescue_eligible(entry, cn_int, this_gene_cn.cn_estimate):
+                call2, haps2 = select_and_build(matrix, cn_int=2)
+                if _balance_supports_two_alleles(call2, haps2):
+                    if progress:
+                        progress(
+                            f"Stage 2-3: {gene} depth CN {this_gene_cn.cn_estimate:.2f} -> 2 "
+                            f"(allelic balance: {', '.join(f'{h.template_allele} {h.n_reads_assigned}' for h in haps2)})"
+                        )
+                    call, haps, cn_int = call2, haps2, 2
+            if call is None:
+                call, haps = select_and_build(matrix)
+            weak =[h for h in haps if _mean_qv(h) < requalify_mean_qv]
             if requalify_mean_qv > 0 and weak and len(weak) < len(haps):
                 # A low-QV haplotype next to a good one: its reads likely
                 # don't belong to this gene. Drop them, rerun once.
@@ -596,7 +639,7 @@ def _run_sample_core(
                             f"Stage 2-3: {gene} requalify: dropped {len(drop)} read(s) of "
                             f"{', '.join(f'{h.template_allele} (QV {_mean_qv(h):.1f})' for h in weak)}"
                         )
-                    call, haps = select_and_build(kept)
+                    call, haps = select_and_build(kept, cn_int=cn_int)
         except ValueError as e:
             failures.append(GeneFailure(gene, f"template selection/consensus failed: {e}"))
             continue
